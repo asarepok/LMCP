@@ -16,7 +16,7 @@
   - [3.1 Common Header](#31-common-header)
   - [3.2 Byte Order](#32-byte-order)
   - [3.3 Packet Size](#33-packet-size)
-  - Packet validation order
+  - [3.4 Checking Received Packets](#34-checking-received-packets)
 - 4. Security
   - Offline root authority and trusted root public key
   - Automatic node provisioning
@@ -140,15 +140,15 @@ Every LMCP packet starts with a 13-byte header. The fields appear in the order s
 |---|---|---:|---|
 | Version | `uint8_t` | 1 byte | Identifies the LMCP version. |
 | Message type | `uint8_t` | 1 byte | Identifies the kind of message. |
-| Network ID | `uint16_t` | 2 bytes | Identifies the mesh network. |
-| Source node ID | `uint16_t` | 2 bytes | Identifies the node that created the packet. |
-| Destination node ID | `uint16_t` | 2 bytes | Identifies the intended recipient or broadcast. |
-| Current sender node ID | `uint16_t` | 2 bytes | Identifies the node that transmitted the current hop. |
-| Hop limit | `uint8_t` | 1 byte | Limits how many more hops the packet may take. |
+| Network ID | `uint16_t` | 2 bytes | Identifies the mesh network. Keeps nearby LMCP meshes separate. |
+| Source ID | `uint16_t` | 2 bytes | Identifies the node that created the packet. |
+| Destination ID | `uint16_t` | 2 bytes | Identifies the intended recipient or broadcast. |
+| Current Sender ID | `uint16_t` | 2 bytes | Identifies the node that transmitted the current hop. |
+| Hop limit | `uint8_t` | 1 byte | Limits how many more hops the packet may take. Up to 255 hops. |
 | Packet ID | `uint16_t` | 2 bytes | Identifies the packet for duplicate detection. |
 | **Total** | | **13 bytes** | |
 
-The source node ID and packet ID together identify a packet for duplicate detection. How long nodes remember packet IDs and how IDs are reused after wraparound remain to be defined.
+The Source ID and Packet ID together identify a packet for duplicate detection. How long nodes remember packet IDs and how IDs are reused after wraparound remain to be defined.
 
 ### 3.2 Byte Order
 
@@ -156,5 +156,18 @@ Fields larger than one byte use big-endian byte order: the most significant byte
 
 ### 3.3 Packet Size
 
-With a 255-byte LoRa packet limit, the 13-byte LMCP header leaves 242 bytes for the rest of the packet. This space includes the message contents and any security information.
+LMCP assumes the LoRa radio can transmit and receive packets of at least 255 bytes. In a 255-byte packet, the 13-byte LMCP header leaves 242 bytes for the message contents and any security information.
+
+### 3.4 Checking Received Packets
+
+When a node receives a packet, it checks it in this order:
+
+1. **Size:** Check that the packet contains the complete header and enough data for its message type.
+2. **Version and network:** Check that the LMCP version is supported and the Network ID matches the node's network.
+3. **Message type:** Check that the message type is recognized.
+4. **Security:** Perform the security checks required for the message. These checks will be defined in the Security section.
+5. **Duplicate:** Check whether a packet with the same Source ID and Packet ID has already been processed. Duplicate handling will be defined in the Routing and Forwarding and Application Transport and Reliability sections.
+6. **Processing:** Process or forward the packet according to its message type and destination.
+
+A node discards an invalid packet without sending an error over LoRa. The implementation must provide an option to record or display the error locally.
 
