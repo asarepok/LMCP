@@ -1,0 +1,53 @@
+#include "AuthMessages.h"
+
+#include <cstring>
+
+namespace lmcp {
+
+bool writeAuthA(const AuthA& message, std::uint8_t* buffer, std::size_t size) {
+    if (buffer == nullptr || size < AUTHA_BODY_SIZE) return false;
+    writeIdentityRecord(message.identity, buffer, IDENTITY_RECORD_SIZE);
+    std::memcpy(buffer + IDENTITY_RECORD_SIZE, message.challenge, CHALLENGE_SIZE);
+    return true;
+}
+
+bool readAuthA(const std::uint8_t* buffer, std::size_t size, AuthA& message) {
+    if (buffer == nullptr || size < AUTHA_BODY_SIZE) return false;
+    readIdentityRecord(buffer, IDENTITY_RECORD_SIZE, message.identity);
+    std::memcpy(message.challenge, buffer + IDENTITY_RECORD_SIZE, CHALLENGE_SIZE);
+    return true;
+}
+
+bool writeAuthRep(const AuthRep& message, std::uint8_t* buffer, std::size_t size) {
+    if (buffer == nullptr || size < AUTHREP_BODY_SIZE) return false;
+    writeIdentityRecord(message.identity, buffer, IDENTITY_RECORD_SIZE);
+    std::memcpy(buffer + IDENTITY_RECORD_SIZE, message.challenge, CHALLENGE_SIZE);
+    std::memcpy(buffer + AUTHA_BODY_SIZE, message.temporaryPublicKey, TEMPORARY_PUBLIC_KEY_SIZE);
+    std::memcpy(buffer + AUTHA_BODY_SIZE + TEMPORARY_PUBLIC_KEY_SIZE, message.signature, AUTH_SIGNATURE_SIZE);
+    return true;
+}
+
+bool readAuthRep(const std::uint8_t* buffer, std::size_t size, AuthRep& message) {
+    if (buffer == nullptr || size < AUTHREP_BODY_SIZE) return false;
+    readIdentityRecord(buffer, IDENTITY_RECORD_SIZE, message.identity);
+    std::memcpy(message.challenge, buffer + IDENTITY_RECORD_SIZE, CHALLENGE_SIZE);
+    std::memcpy(message.temporaryPublicKey, buffer + AUTHA_BODY_SIZE, TEMPORARY_PUBLIC_KEY_SIZE);
+    std::memcpy(message.signature, buffer + AUTHA_BODY_SIZE + TEMPORARY_PUBLIC_KEY_SIZE, AUTH_SIGNATURE_SIZE);
+    return true;
+}
+
+bool writeAuthO(const AuthO& message, std::uint8_t* buffer, std::size_t size) {
+    if (buffer == nullptr || size < AUTHO_BODY_SIZE) return false;
+    std::memcpy(buffer, message.temporaryPublicKey, TEMPORARY_PUBLIC_KEY_SIZE);
+    std::memcpy(buffer + TEMPORARY_PUBLIC_KEY_SIZE, message.signature, AUTH_SIGNATURE_SIZE);
+    return true;
+}
+
+bool readAuthO(const std::uint8_t* buffer, std::size_t size, AuthO& message) {
+    if (buffer == nullptr || size < AUTHO_BODY_SIZE) return false;
+    std::memcpy(message.temporaryPublicKey, buffer, TEMPORARY_PUBLIC_KEY_SIZE);
+    std::memcpy(message.signature, buffer + TEMPORARY_PUBLIC_KEY_SIZE, AUTH_SIGNATURE_SIZE);
+    return true;
+}
+
+} // namespace lmcp

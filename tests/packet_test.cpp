@@ -1,4 +1,5 @@
 #include "internal/Packet.h"
+#include "internal/AuthMessages.h"
 #include "unity.h"
 
 #include <array>
@@ -164,6 +165,90 @@ void test_broadcast_messages_require_broadcast_addresses() {
     }
 }
 
+void test_authentication_message_bodies() {
+    lmcp::AuthA start{};
+    start.identity.networkId = 0x1234;
+    start.identity.nodeId = 0x5678;
+    start.identity.roles = 5;
+    start.identity.recordVersion = 0x9abc;
+    for (std::size_t i = 0; i < 32; ++i) start.identity.publicSigningKey[i] = static_cast<std::uint8_t>(i);
+    for (std::size_t i = 0; i < 64; ++i) start.identity.rootSignature[i] = static_cast<std::uint8_t>(0x40 + i);
+    for (std::size_t i = 0; i < 16; ++i) start.challenge[i] = static_cast<std::uint8_t>(0x80 + i);
+
+    std::array<std::uint8_t, lmcp::AUTHREP_BODY_SIZE + 1> expected{};
+    const std::uint8_t prefix[] = {0x12, 0x34, 0x56, 0x78, 0x05, 0x9a, 0xbc};
+    for (std::size_t i = 0; i < sizeof(prefix); ++i) expected[i] = prefix[i];
+    for (std::size_t i = 0; i < 32; ++i) expected[7 + i] = static_cast<std::uint8_t>(i);
+    for (std::size_t i = 0; i < 64; ++i) expected[39 + i] = static_cast<std::uint8_t>(0x40 + i);
+    for (std::size_t i = 0; i < 16; ++i) expected[103 + i] = static_cast<std::uint8_t>(0x80 + i);
+    for (std::size_t i = 0; i < 32; ++i) expected[119 + i] = static_cast<std::uint8_t>(0xa0 + i);
+    for (std::size_t i = 0; i < 64; ++i) expected[151 + i] = static_cast<std::uint8_t>(0xc0 + i);
+
+    lmcp::AuthRep reply{};
+    reply.identity = start.identity;
+    for (std::size_t i = 0; i < 16; ++i) reply.challenge[i] = start.challenge[i];
+    for (std::size_t i = 0; i < 32; ++i) reply.temporaryPublicKey[i] = static_cast<std::uint8_t>(0xa0 + i);
+    for (std::size_t i = 0; i < 64; ++i) reply.signature[i] = static_cast<std::uint8_t>(0xc0 + i);
+    lmcp::AuthO finish{};
+    for (std::size_t i = 0; i < 32; ++i) finish.temporaryPublicKey[i] = reply.temporaryPublicKey[i];
+    for (std::size_t i = 0; i < 64; ++i) finish.signature[i] = reply.signature[i];
+
+    std::array<std::uint8_t, lmcp::AUTHREP_BODY_SIZE + 1> output{};
+    output.fill(0x7e);
+    TEST_ASSERT_TRUE(lmcp::writeAuthA(start, output.data(), output.size()));
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(expected.data(), output.data(), lmcp::AUTHA_BODY_SIZE);
+    TEST_ASSERT_EQUAL_HEX8(0x7e, output[lmcp::AUTHA_BODY_SIZE]);
+    lmcp::AuthA decodedStart{};
+    TEST_ASSERT_TRUE(lmcp::readAuthA(expected.data(), lmcp::AUTHA_BODY_SIZE, decodedStart));
+    TEST_ASSERT_TRUE(lmcp::writeAuthA(decodedStart, output.data(), 119));
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(expected.data(), output.data(), lmcp::AUTHA_BODY_SIZE);
+
+    output.fill(0x7e);
+    TEST_ASSERT_TRUE(lmcp::writeAuthRep(reply, output.data(), output.size()));
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(expected.data(), output.data(), lmcp::AUTHREP_BODY_SIZE);
+    TEST_ASSERT_EQUAL_HEX8(0x7e, output[lmcp::AUTHREP_BODY_SIZE]);
+    lmcp::AuthRep decodedReply{};
+    TEST_ASSERT_TRUE(lmcp::readAuthRep(expected.data(), lmcp::AUTHREP_BODY_SIZE, decodedReply));
+    TEST_ASSERT_TRUE(lmcp::writeAuthRep(decodedReply, output.data(), 215));
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(expected.data(), output.data(), lmcp::AUTHREP_BODY_SIZE);
+
+    output.fill(0x7e);
+    TEST_ASSERT_TRUE(lmcp::writeAuthO(finish, output.data(), output.size()));
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(expected.data() + 119, output.data(), lmcp::AUTHO_BODY_SIZE);
+    TEST_ASSERT_EQUAL_HEX8(0x7e, output[lmcp::AUTHO_BODY_SIZE]);
+    lmcp::AuthO decodedFinish{};
+    TEST_ASSERT_TRUE(lmcp::readAuthO(expected.data() + 119, lmcp::AUTHO_BODY_SIZE, decodedFinish));
+    TEST_ASSERT_TRUE(lmcp::writeAuthO(decodedFinish, output.data(), 96));
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(expected.data() + 119, output.data(), lmcp::AUTHO_BODY_SIZE);
+}
+
+void test_authentication_bodies_reject_short_and_null_buffers() {
+    std::array<std::uint8_t, lmcp::AUTHREP_BODY_SIZE> output;
+    output.fill(0x7e);
+    lmcp::AuthA start{};
+    lmcp::AuthRep reply{};
+    lmcp::AuthO finish{};
+    TEST_ASSERT_FALSE(lmcp::writeAuthA(start, nullptr, lmcp::AUTHA_BODY_SIZE));
+    TEST_ASSERT_FALSE(lmcp::writeAuthA(start, output.data(), lmcp::AUTHA_BODY_SIZE - 1));
+    TEST_ASSERT_FALSE(lmcp::writeAuthRep(reply, nullptr, lmcp::AUTHREP_BODY_SIZE));
+    TEST_ASSERT_FALSE(lmcp::writeAuthRep(reply, output.data(), lmcp::AUTHREP_BODY_SIZE - 1));
+    TEST_ASSERT_FALSE(lmcp::writeAuthO(finish, nullptr, lmcp::AUTHO_BODY_SIZE));
+    TEST_ASSERT_FALSE(lmcp::writeAuthO(finish, output.data(), lmcp::AUTHO_BODY_SIZE - 1));
+    TEST_ASSERT_EACH_EQUAL_HEX8(0x7e, output.data(), output.size());
+    start.identity.nodeId = 0x1234;
+    reply.identity.nodeId = 0x5678;
+    finish.signature[0] = 0xab;
+    TEST_ASSERT_FALSE(lmcp::readAuthA(nullptr, lmcp::AUTHA_BODY_SIZE, start));
+    TEST_ASSERT_FALSE(lmcp::readAuthA(output.data(), lmcp::AUTHA_BODY_SIZE - 1, start));
+    TEST_ASSERT_FALSE(lmcp::readAuthRep(nullptr, lmcp::AUTHREP_BODY_SIZE, reply));
+    TEST_ASSERT_FALSE(lmcp::readAuthRep(output.data(), lmcp::AUTHREP_BODY_SIZE - 1, reply));
+    TEST_ASSERT_FALSE(lmcp::readAuthO(nullptr, lmcp::AUTHO_BODY_SIZE, finish));
+    TEST_ASSERT_FALSE(lmcp::readAuthO(output.data(), lmcp::AUTHO_BODY_SIZE - 1, finish));
+    TEST_ASSERT_EQUAL_HEX16(0x1234, start.identity.nodeId);
+    TEST_ASSERT_EQUAL_HEX16(0x5678, reply.identity.nodeId);
+    TEST_ASSERT_EQUAL_HEX8(0xab, finish.signature[0]);
+}
+
 } // namespace
 
 void setUp() {}
@@ -181,5 +266,7 @@ int main() {
     RUN_TEST(test_src_size_follows_node_count);
     RUN_TEST(test_rejects_invalid_version_network_and_type);
     RUN_TEST(test_broadcast_messages_require_broadcast_addresses);
+    RUN_TEST(test_authentication_message_bodies);
+    RUN_TEST(test_authentication_bodies_reject_short_and_null_buffers);
     return UNITY_END();
 }

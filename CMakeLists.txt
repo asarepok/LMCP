@@ -8,6 +8,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 add_library(lmcp
   src/LMCP.cpp
   src/internal/Packet.cpp
+  src/internal/AuthMessages.cpp
   src/internal/Security.cpp
   src/internal/monocypher/monocypher.c
   src/internal/monocypher/monocypher-ed25519.c
