@@ -26,4 +26,8 @@ bool writeIdentityRecord(const IdentityRecord& record, std::uint8_t* buffer, std
 // A null or short buffer leaves record unchanged.
 bool readIdentityRecord(const std::uint8_t* buffer, std::size_t size, IdentityRecord& record);
 
+// Check the root's signature on the record's fields. See architecture.md §4.1.1.
+// This does not check the network, node ID, roles, or record version.
+bool verifyIdentityRecord(const IdentityRecord& record, const std::uint8_t* rootPublicKey);
+
 } // namespace lmcp

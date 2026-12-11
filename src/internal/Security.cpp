@@ -1,5 +1,6 @@
 #include "Security.h"
 #include "ByteOrder.h"
+#include "monocypher/monocypher-ed25519.h"
 
 #include <cstring>
 
@@ -27,6 +28,14 @@ bool readIdentityRecord(const std::uint8_t* buffer, std::size_t size, IdentityRe
     std::memcpy(record.publicSigningKey, buffer + 7, SIGNING_PUBLIC_KEY_SIZE);
     std::memcpy(record.rootSignature, buffer + 7 + SIGNING_PUBLIC_KEY_SIZE, ROOT_SIGNATURE_SIZE);
     return true;
+}
+
+bool verifyIdentityRecord(const IdentityRecord& record, const std::uint8_t* rootPublicKey) {
+    if (rootPublicKey == nullptr) return false;
+    std::uint8_t bytes[IDENTITY_RECORD_SIZE];
+    writeIdentityRecord(record, bytes, sizeof(bytes));
+    return crypto_ed25519_check(record.rootSignature, rootPublicKey, bytes,
+                                IDENTITY_RECORD_SIZE - ROOT_SIGNATURE_SIZE) == 0;
 }
 
 } // namespace lmcp

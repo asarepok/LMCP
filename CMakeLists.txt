@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(LMCP LANGUAGES CXX)
+project(LMCP LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -9,6 +9,8 @@ add_library(lmcp
   src/LMCP.cpp
   src/internal/Packet.cpp
   src/internal/Security.cpp
+  src/internal/monocypher/monocypher.c
+  src/internal/monocypher/monocypher-ed25519.c
   src/internal/Routing.cpp
 )
 target_include_directories(lmcp PUBLIC src)

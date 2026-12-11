@@ -83,6 +83,38 @@ void test_short_or_missing_read_does_not_change_record() {
     assertRecordsEqual(expected, actual);
 }
 
+// Signed independently using an Ed25519 test key. This key must never be used on a network.
+void test_checks_root_signature_and_rejects_changes() {
+    const std::uint8_t rootKey[32] = {
+        0x03,0xa1,0x07,0xbf,0xf3,0xce,0x10,0xbe,0x1d,0x70,0xdd,0x18,0xe7,0x4b,0xc0,0x99,
+        0x67,0xe4,0xd6,0x30,0x9b,0xa5,0x0d,0x5f,0x1d,0xdc,0x86,0x64,0x12,0x55,0x31,0xb8
+    };
+    const std::uint8_t signature[64] = {
+        0x3a,0xbd,0x06,0x25,0x01,0xc0,0x75,0x1e,0x63,0x59,0x69,0x04,0x04,0xdf,0x59,0xd0,
+        0x52,0x22,0xa2,0x53,0xa5,0x50,0x73,0x09,0x88,0x1e,0x6b,0xc0,0x06,0x04,0x23,0xfd,
+        0xf7,0x44,0x3d,0xd0,0x14,0xe7,0x49,0xf0,0x2f,0x92,0x81,0xda,0xe6,0xd1,0xf5,0xb5,
+        0x0f,0xe4,0x81,0x35,0xaf,0x84,0x2e,0x9b,0xda,0xea,0xc3,0x02,0xfc,0x5b,0xc5,0x05
+    };
+    auto record = makeRecord();
+    for (std::size_t i = 0; i < sizeof(signature); ++i) record.rootSignature[i] = signature[i];
+    TEST_ASSERT_TRUE(lmcp::verifyIdentityRecord(record, rootKey));
+    TEST_ASSERT_FALSE(lmcp::verifyIdentityRecord(record, nullptr));
+    auto changed = record; changed.networkId ^= 1;
+    TEST_ASSERT_FALSE(lmcp::verifyIdentityRecord(changed, rootKey));
+    changed = record; changed.nodeId ^= 1;
+    TEST_ASSERT_FALSE(lmcp::verifyIdentityRecord(changed, rootKey));
+    changed = record; changed.roles ^= 1;
+    TEST_ASSERT_FALSE(lmcp::verifyIdentityRecord(changed, rootKey));
+    changed = record; changed.recordVersion ^= 1;
+    TEST_ASSERT_FALSE(lmcp::verifyIdentityRecord(changed, rootKey));
+    changed = record; changed.publicSigningKey[0] ^= 1;
+    TEST_ASSERT_FALSE(lmcp::verifyIdentityRecord(changed, rootKey));
+    changed = record; changed.rootSignature[0] ^= 1;
+    TEST_ASSERT_FALSE(lmcp::verifyIdentityRecord(changed, rootKey));
+    std::uint8_t otherKey[32]{};
+    TEST_ASSERT_FALSE(lmcp::verifyIdentityRecord(record, otherKey));
+}
+
 } // namespace
 
 void setUp() {}
@@ -94,5 +126,6 @@ int main() {
     RUN_TEST(test_reads_identity_record_fields);
     RUN_TEST(test_short_or_missing_write_does_not_change_buffer);
     RUN_TEST(test_short_or_missing_read_does_not_change_record);
+    RUN_TEST(test_checks_root_signature_and_rejects_changes);
     return UNITY_END();
 }
