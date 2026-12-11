@@ -31,6 +31,33 @@ private:
 // Each authentication attempt needs a fresh challenge. See architecture.md §4.2.
 bool createChallenge(const RandomSource& source, std::uint8_t (&challenge)[AUTH_CHALLENGE_SIZE]);
 
+constexpr std::size_t X25519_KEY_SIZE = 32;
+
+// A temporary key pair for a single authentication attempt. See architecture.md §4.3.1.
+class TemporaryKeyPair {
+public:
+    TemporaryKeyPair();
+    ~TemporaryKeyPair();
+    TemporaryKeyPair(const TemporaryKeyPair&) = delete;
+    TemporaryKeyPair& operator=(const TemporaryKeyPair&) = delete;
+
+    // A failed random request clears any previously generated pair.
+    bool generate(const RandomSource& source);
+    void clear();
+    bool isReady() const;
+    const std::uint8_t (&publicKey() const)[X25519_KEY_SIZE];
+
+    // The peer key must come from a verified authentication response.
+    // The shared secret is cleared if the pair is unavailable or the result is all zero.
+    bool sharedSecret(const std::uint8_t (&peerPublicKey)[X25519_KEY_SIZE],
+                      std::uint8_t (&secret)[X25519_KEY_SIZE]) const;
+
+private:
+    std::uint8_t privateKey_[X25519_KEY_SIZE];
+    std::uint8_t publicKey_[X25519_KEY_SIZE];
+    bool ready_;
+};
+
 // The fields of a node's identity record. See architecture.md §4.1.1.
 struct IdentityRecord {
     std::uint16_t networkId;

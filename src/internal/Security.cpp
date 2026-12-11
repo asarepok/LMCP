@@ -22,6 +22,43 @@ bool createChallenge(const RandomSource& source, std::uint8_t (&challenge)[AUTH_
     return source.fill(challenge, sizeof(challenge));
 }
 
+TemporaryKeyPair::TemporaryKeyPair() : privateKey_{}, publicKey_{}, ready_(false) {}
+
+TemporaryKeyPair::~TemporaryKeyPair() { clear(); }
+
+void TemporaryKeyPair::clear() {
+    crypto_wipe(privateKey_, sizeof(privateKey_));
+    crypto_wipe(publicKey_, sizeof(publicKey_));
+    ready_ = false;
+}
+
+bool TemporaryKeyPair::generate(const RandomSource& source) {
+    clear();
+    if (!source.fill(privateKey_, sizeof(privateKey_))) return false;
+    crypto_x25519_public_key(publicKey_, privateKey_);
+    ready_ = true;
+    return true;
+}
+
+bool TemporaryKeyPair::isReady() const { return ready_; }
+
+const std::uint8_t (&TemporaryKeyPair::publicKey() const)[X25519_KEY_SIZE] { return publicKey_; }
+
+bool TemporaryKeyPair::sharedSecret(const std::uint8_t (&peerPublicKey)[X25519_KEY_SIZE],
+                                    std::uint8_t (&secret)[X25519_KEY_SIZE]) const {
+    if (!ready_) {
+        crypto_wipe(secret, sizeof(secret));
+        return false;
+    }
+    crypto_x25519(secret, privateKey_, peerPublicKey);
+    const std::uint8_t zero[X25519_KEY_SIZE]{};
+    if (crypto_verify32(secret, zero) == 0) {
+        crypto_wipe(secret, sizeof(secret));
+        return false;
+    }
+    return true;
+}
+
 namespace {
 // Both peers must sign the same bytes, regardless of the C++ structure layout. See §4.2.
 bool authenticationBytes(const AuthenticationResponse& response, std::uint8_t* bytes) {
