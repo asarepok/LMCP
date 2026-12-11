@@ -1,10 +1,26 @@
 #include "Security.h"
 #include "ByteOrder.h"
 #include "monocypher/monocypher-ed25519.h"
+#include "monocypher/monocypher.h"
 
 #include <cstring>
 
 namespace lmcp {
+
+RandomSource::RandomSource(RandomBytes randomBytes, void* context)
+    : randomBytes_(randomBytes), context_(context) {}
+
+bool RandomSource::fill(std::uint8_t* buffer, std::size_t size) const {
+    if (size == 0) return true;
+    if (buffer == nullptr) return false;
+    if (randomBytes_ != nullptr && randomBytes_(context_, buffer, size)) return true;
+    crypto_wipe(buffer, size);
+    return false;
+}
+
+bool createChallenge(const RandomSource& source, std::uint8_t (&challenge)[AUTH_CHALLENGE_SIZE]) {
+    return source.fill(challenge, sizeof(challenge));
+}
 
 namespace {
 // Both peers must sign the same bytes, regardless of the C++ structure layout. See §4.2.

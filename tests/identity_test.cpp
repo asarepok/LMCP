@@ -265,6 +265,48 @@ void test_authentication_response_signatures() {
     TEST_ASSERT_FALSE(lmcp::verifyAuthenticationResponse(changed, publicKey, signature));
 }
 
+struct TestRandom {
+    std::uint8_t next;
+    std::size_t calls;
+    bool fail;
+};
+
+bool fillTestRandom(void* context, std::uint8_t* buffer, std::size_t size) {
+    auto& source = *static_cast<TestRandom*>(context);
+    ++source.calls;
+    for (std::size_t i = 0; i < size; ++i) {
+        buffer[i] = source.next++;
+        if (source.fail) return false;
+    }
+    return true;
+}
+
+void test_secure_random_interface() {
+    TestRandom state{1, 0, false};
+    const lmcp::RandomSource source(fillTestRandom, &state);
+    std::uint8_t challenge[lmcp::AUTH_CHALLENGE_SIZE]{};
+    TEST_ASSERT_TRUE(lmcp::createChallenge(source, challenge));
+    TEST_ASSERT_EQUAL_UINT(1, state.calls);
+    for (std::size_t i = 0; i < sizeof(challenge); ++i) {
+        TEST_ASSERT_EQUAL_HEX8(i + 1, challenge[i]);
+    }
+    TEST_ASSERT_TRUE(lmcp::createChallenge(source, challenge));
+    TEST_ASSERT_EQUAL_UINT(2, state.calls);
+    TEST_ASSERT_EQUAL_HEX8(17, challenge[0]);
+    TEST_ASSERT_TRUE(source.fill(nullptr, 0));
+    TEST_ASSERT_FALSE(source.fill(nullptr, 1));
+    TEST_ASSERT_EQUAL_UINT(2, state.calls);
+
+    state.fail = true;
+    TEST_ASSERT_FALSE(lmcp::createChallenge(source, challenge));
+    TEST_ASSERT_EQUAL_UINT(3, state.calls);
+    TEST_ASSERT_EACH_EQUAL_HEX8(0, challenge, sizeof(challenge));
+    const lmcp::RandomSource missing(nullptr, nullptr);
+    challenge[0] = 0x7e;
+    TEST_ASSERT_FALSE(lmcp::createChallenge(missing, challenge));
+    TEST_ASSERT_EACH_EQUAL_HEX8(0, challenge, sizeof(challenge));
+}
+
 } // namespace
 
 void setUp() {}
@@ -280,5 +322,6 @@ int main() {
     RUN_TEST(test_checks_root_signature_and_rejects_changes);
     RUN_TEST(test_identity_store_accepts_only_valid_current_records);
     RUN_TEST(test_authentication_response_signatures);
+    RUN_TEST(test_secure_random_interface);
     return UNITY_END();
 }

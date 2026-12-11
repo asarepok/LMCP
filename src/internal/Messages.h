@@ -4,7 +4,7 @@
 
 namespace lmcp {
 
-constexpr std::size_t CHALLENGE_SIZE = 16;
+constexpr std::size_t CHALLENGE_SIZE = AUTH_CHALLENGE_SIZE;
 constexpr std::size_t TEMPORARY_PUBLIC_KEY_SIZE = 32;
 constexpr std::size_t AUTH_SIGNATURE_SIZE = 64;
 constexpr std::size_t AUTHA_BODY_SIZE = IDENTITY_RECORD_SIZE + CHALLENGE_SIZE;
