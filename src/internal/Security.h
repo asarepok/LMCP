@@ -1,1 +1,29 @@
 #pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+namespace lmcp {
+
+constexpr std::size_t IDENTITY_RECORD_SIZE = 103;
+constexpr std::size_t SIGNING_PUBLIC_KEY_SIZE = 32;
+constexpr std::size_t ROOT_SIGNATURE_SIZE = 64;
+
+// The fields of a node's identity record. See architecture.md §4.1.1.
+struct IdentityRecord {
+    std::uint16_t networkId;
+    std::uint16_t nodeId;
+    std::uint8_t roles;
+    std::uint16_t recordVersion;
+    std::uint8_t publicSigningKey[SIGNING_PUBLIC_KEY_SIZE];
+    std::uint8_t rootSignature[ROOT_SIGNATURE_SIZE];
+};
+
+// Write the record in its specified byte order. A null or short buffer is left unchanged.
+bool writeIdentityRecord(const IdentityRecord& record, std::uint8_t* buffer, std::size_t size);
+
+// Read a record without checking the root's signature or the field values.
+// A null or short buffer leaves record unchanged.
+bool readIdentityRecord(const std::uint8_t* buffer, std::size_t size, IdentityRecord& record);
+
+} // namespace lmcp
