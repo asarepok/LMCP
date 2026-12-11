@@ -44,4 +44,35 @@ bool verifyPeerIdentity(const IdentityRecord& record, const std::uint8_t* rootPu
            verifyIdentityRecord(record, rootPublicKey);
 }
 
+IdentityStore::IdentityStore(KnownIdentity* entries, std::size_t capacity)
+    : entries_(entries), capacity_(entries == nullptr ? 0 : capacity), count_(0) {}
+
+const KnownIdentity* IdentityStore::find(std::uint16_t nodeId) const {
+    for (std::size_t i = 0; i < count_; ++i) {
+        if (entries_[i].nodeId == nodeId) return &entries_[i];
+    }
+    return nullptr;
+}
+
+IdentityResult IdentityStore::accept(const IdentityRecord& record, const std::uint8_t* rootPublicKey,
+                                     std::uint16_t networkId, std::uint16_t peerId) {
+    if (record.recordVersion == 0 || (record.roles & 0xf8) != 0 ||
+        !verifyPeerIdentity(record, rootPublicKey, networkId, peerId)) {
+        return IdentityResult::Invalid;
+    }
+    for (std::size_t i = 0; i < count_; ++i) {
+        KnownIdentity& entry = entries_[i];
+        if (entry.nodeId != record.nodeId) continue;
+        if (record.recordVersion < entry.recordVersion) return IdentityResult::OlderVersion;
+        if (record.recordVersion > entry.recordVersion) {
+            entry.recordVersion = record.recordVersion;
+            entry.roles = record.roles;
+        }
+        return IdentityResult::Accepted;
+    }
+    if (count_ == capacity_) return IdentityResult::Full;
+    entries_[count_++] = {record.nodeId, record.recordVersion, record.roles};
+    return IdentityResult::Accepted;
+}
+
 } // namespace lmcp

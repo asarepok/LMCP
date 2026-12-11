@@ -35,4 +35,35 @@ bool verifyIdentityRecord(const IdentityRecord& record, const std::uint8_t* root
 bool verifyPeerIdentity(const IdentityRecord& record, const std::uint8_t* rootPublicKey,
                         std::uint16_t networkId, std::uint16_t peerId);
 
+// The newest verified version and roles known for a node. See architecture.md §4.1.2.
+struct KnownIdentity {
+    std::uint16_t nodeId;
+    std::uint16_t recordVersion;
+    std::uint8_t roles;
+};
+
+enum class IdentityResult : std::uint8_t {
+    Accepted,
+    Invalid,
+    OlderVersion,
+    Full
+};
+
+class IdentityStore {
+public:
+    IdentityStore(KnownIdentity* entries, std::size_t capacity);
+    IdentityStore(const IdentityStore&) = delete;
+    IdentityStore& operator=(const IdentityStore&) = delete;
+
+    // Verify the identity before adding it or updating its version and roles.
+    IdentityResult accept(const IdentityRecord& record, const std::uint8_t* rootPublicKey,
+                          std::uint16_t networkId, std::uint16_t peerId);
+    const KnownIdentity* find(std::uint16_t nodeId) const;
+
+private:
+    KnownIdentity* entries_;
+    std::size_t capacity_;
+    std::size_t count_;
+};
+
 } // namespace lmcp

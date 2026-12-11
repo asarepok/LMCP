@@ -1,4 +1,5 @@
 #include "internal/Security.h"
+#include "internal/monocypher/monocypher-ed25519.h"
 #include "unity.h"
 
 #include <array>
@@ -120,6 +121,71 @@ void test_checks_root_signature_and_rejects_changes() {
     TEST_ASSERT_FALSE(lmcp::verifyIdentityRecord(record, otherKey));
 }
 
+// Fixed test keys make the signed records repeatable. Never use these keys on a network.
+void test_identity_store_accepts_only_valid_current_records() {
+    std::uint8_t seed[32]{};
+    std::uint8_t privateKey[64];
+    std::uint8_t rootKey[32];
+    crypto_ed25519_key_pair(privateKey, rootKey, seed);
+    auto sign = [&](lmcp::IdentityRecord& record) {
+        std::uint8_t bytes[lmcp::IDENTITY_RECORD_SIZE];
+        lmcp::writeIdentityRecord(record, bytes, sizeof(bytes));
+        crypto_ed25519_sign(record.rootSignature, privateKey, bytes,
+                            lmcp::IDENTITY_RECORD_SIZE - lmcp::ROOT_SIGNATURE_SIZE);
+    };
+
+    lmcp::KnownIdentity entries[2]{};
+    lmcp::IdentityStore store(entries, 2);
+    auto first = makeRecord();
+    first.recordVersion = 1;
+    sign(first);
+    TEST_ASSERT_NULL(store.find(first.nodeId));
+    TEST_ASSERT_TRUE(store.accept(first, rootKey, 0x1234, 0x5678) == lmcp::IdentityResult::Accepted);
+    TEST_ASSERT_EQUAL_UINT16(1, store.find(first.nodeId)->recordVersion);
+    TEST_ASSERT_EQUAL_HEX8(0x05, store.find(first.nodeId)->roles);
+    TEST_ASSERT_TRUE(store.accept(first, rootKey, 0x1234, 0x5678) == lmcp::IdentityResult::Accepted);
+
+    auto newer = first;
+    newer.recordVersion = 2;
+    newer.roles = 0x01;
+    TEST_ASSERT_TRUE(store.accept(newer, rootKey, 0x1234, 0x5678) == lmcp::IdentityResult::Invalid);
+    TEST_ASSERT_EQUAL_UINT16(1, store.find(first.nodeId)->recordVersion);
+    TEST_ASSERT_EQUAL_HEX8(0x05, store.find(first.nodeId)->roles);
+    auto reserved = newer;
+    reserved.roles = 0x80;
+    sign(reserved);
+    TEST_ASSERT_TRUE(store.accept(reserved, rootKey, 0x1234, 0x5678) == lmcp::IdentityResult::Invalid);
+    TEST_ASSERT_EQUAL_UINT16(1, store.find(first.nodeId)->recordVersion);
+    TEST_ASSERT_EQUAL_HEX8(0x05, store.find(first.nodeId)->roles);
+    sign(newer);
+    TEST_ASSERT_TRUE(store.accept(newer, rootKey, 0x1235, 0x5678) == lmcp::IdentityResult::Invalid);
+    TEST_ASSERT_TRUE(store.accept(newer, rootKey, 0x1234, 0x5679) == lmcp::IdentityResult::Invalid);
+    TEST_ASSERT_TRUE(store.accept(newer, rootKey, 0x1234, 0x5678) == lmcp::IdentityResult::Accepted);
+    TEST_ASSERT_EQUAL_UINT16(2, store.find(first.nodeId)->recordVersion);
+    TEST_ASSERT_EQUAL_HEX8(0x01, store.find(first.nodeId)->roles);
+    TEST_ASSERT_TRUE(store.accept(first, rootKey, 0x1234, 0x5678) == lmcp::IdentityResult::OlderVersion);
+    TEST_ASSERT_EQUAL_HEX8(0x01, store.find(first.nodeId)->roles);
+
+    auto second = first;
+    second.nodeId = 0x7777;
+    sign(second);
+    TEST_ASSERT_TRUE(store.accept(second, rootKey, 0x1234, 0x7777) == lmcp::IdentityResult::Accepted);
+    auto third = second;
+    third.nodeId = 0x8888;
+    sign(third);
+    TEST_ASSERT_TRUE(store.accept(third, rootKey, 0x1234, 0x8888) == lmcp::IdentityResult::Full);
+    TEST_ASSERT_NULL(store.find(third.nodeId));
+    newer.recordVersion = 3;
+    sign(newer);
+    TEST_ASSERT_TRUE(store.accept(newer, rootKey, 0x1234, 0x5678) == lmcp::IdentityResult::Accepted);
+    auto zero = first;
+    zero.recordVersion = 0;
+    sign(zero);
+    TEST_ASSERT_TRUE(store.accept(zero, rootKey, 0x1234, 0x5678) == lmcp::IdentityResult::Invalid);
+    lmcp::IdentityStore empty(nullptr, 2);
+    TEST_ASSERT_TRUE(empty.accept(first, rootKey, 0x1234, 0x5678) == lmcp::IdentityResult::Full);
+}
+
 } // namespace
 
 void setUp() {}
@@ -132,5 +198,6 @@ int main() {
     RUN_TEST(test_short_or_missing_write_does_not_change_buffer);
     RUN_TEST(test_short_or_missing_read_does_not_change_record);
     RUN_TEST(test_checks_root_signature_and_rejects_changes);
+    RUN_TEST(test_identity_store_accepts_only_valid_current_records);
     return UNITY_END();
 }
