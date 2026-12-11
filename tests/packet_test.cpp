@@ -295,6 +295,48 @@ void test_routing_bodies_reject_missing_and_short_buffers() {
     TEST_ASSERT_EQUAL_HEX8(7, reply.hopCount);
 }
 
+void test_acknowledgement_message_bodies() {
+    const std::uint8_t ackBytes[] = {0xab, 0xcd};
+    const std::uint8_t hackBytes[] = {0x12, 0x34, 0xab, 0xcd};
+    const lmcp::Ack ack{0xabcd};
+    const lmcp::Hack hack{0x1234, 0xabcd};
+    std::array<std::uint8_t, 5> output;
+    output.fill(0x7e);
+    TEST_ASSERT_TRUE(lmcp::writeAck(ack, output.data(), 2));
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(ackBytes, output.data(), 2);
+    TEST_ASSERT_EQUAL_HEX8(0x7e, output[2]);
+    lmcp::Ack readAck{};
+    TEST_ASSERT_TRUE(lmcp::readAck(ackBytes, sizeof(ackBytes), readAck));
+    TEST_ASSERT_EQUAL_HEX16(0xabcd, readAck.originalPacketId);
+    output.fill(0x7e);
+    TEST_ASSERT_TRUE(lmcp::writeHack(hack, output.data(), 4));
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(hackBytes, output.data(), 4);
+    TEST_ASSERT_EQUAL_HEX8(0x7e, output[4]);
+    lmcp::Hack readHack{};
+    TEST_ASSERT_TRUE(lmcp::readHack(hackBytes, sizeof(hackBytes), readHack));
+    TEST_ASSERT_EQUAL_HEX16(0x1234, readHack.originalSourceId);
+    TEST_ASSERT_EQUAL_HEX16(0xabcd, readHack.originalPacketId);
+}
+
+void test_acknowledgement_bodies_reject_missing_and_short_buffers() {
+    std::array<std::uint8_t, 4> output;
+    output.fill(0x7e);
+    lmcp::Ack ack{0xabcd};
+    lmcp::Hack hack{0x1234, 0xabcd};
+    TEST_ASSERT_FALSE(lmcp::writeAck(ack, nullptr, 2));
+    TEST_ASSERT_FALSE(lmcp::writeAck(ack, output.data(), 1));
+    TEST_ASSERT_FALSE(lmcp::writeHack(hack, nullptr, 4));
+    TEST_ASSERT_FALSE(lmcp::writeHack(hack, output.data(), 3));
+    TEST_ASSERT_EACH_EQUAL_HEX8(0x7e, output.data(), output.size());
+    TEST_ASSERT_FALSE(lmcp::readAck(nullptr, 2, ack));
+    TEST_ASSERT_FALSE(lmcp::readAck(output.data(), 1, ack));
+    TEST_ASSERT_FALSE(lmcp::readHack(nullptr, 4, hack));
+    TEST_ASSERT_FALSE(lmcp::readHack(output.data(), 3, hack));
+    TEST_ASSERT_EQUAL_HEX16(0xabcd, ack.originalPacketId);
+    TEST_ASSERT_EQUAL_HEX16(0x1234, hack.originalSourceId);
+    TEST_ASSERT_EQUAL_HEX16(0xabcd, hack.originalPacketId);
+}
+
 } // namespace
 
 void setUp() {}
@@ -316,5 +358,7 @@ int main() {
     RUN_TEST(test_authentication_bodies_reject_short_and_null_buffers);
     RUN_TEST(test_routing_message_bodies);
     RUN_TEST(test_routing_bodies_reject_missing_and_short_buffers);
+    RUN_TEST(test_acknowledgement_message_bodies);
+    RUN_TEST(test_acknowledgement_bodies_reject_missing_and_short_buffers);
     return UNITY_END();
 }

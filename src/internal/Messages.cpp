@@ -81,4 +81,30 @@ bool readRrep(const std::uint8_t* buffer, std::size_t size, Rrep& message) {
     return true;
 }
 
+bool writeAck(const Ack& message, std::uint8_t* buffer, std::size_t size) {
+    if (buffer == nullptr || size < ACK_BODY_SIZE) return false;
+    detail::writeUint16(buffer, message.originalPacketId);
+    return true;
+}
+
+bool readAck(const std::uint8_t* buffer, std::size_t size, Ack& message) {
+    if (buffer == nullptr || size < ACK_BODY_SIZE) return false;
+    message.originalPacketId = detail::readUint16(buffer);
+    return true;
+}
+
+bool writeHack(const Hack& message, std::uint8_t* buffer, std::size_t size) {
+    if (buffer == nullptr || size < HACK_BODY_SIZE) return false;
+    detail::writeUint16(buffer, message.originalSourceId);
+    detail::writeUint16(buffer + 2, message.originalPacketId);
+    return true;
+}
+
+bool readHack(const std::uint8_t* buffer, std::size_t size, Hack& message) {
+    if (buffer == nullptr || size < HACK_BODY_SIZE) return false;
+    message.originalSourceId = detail::readUint16(buffer);
+    message.originalPacketId = detail::readUint16(buffer + 2);
+    return true;
+}
+
 } // namespace lmcp

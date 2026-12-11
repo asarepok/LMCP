@@ -12,6 +12,8 @@ constexpr std::size_t AUTHREP_BODY_SIZE = AUTHA_BODY_SIZE + TEMPORARY_PUBLIC_KEY
 constexpr std::size_t AUTHO_BODY_SIZE = TEMPORARY_PUBLIC_KEY_SIZE + AUTH_SIGNATURE_SIZE;
 constexpr std::size_t RREQ_BODY_SIZE = 7;
 constexpr std::size_t RREP_BODY_SIZE = 5;
+constexpr std::size_t ACK_BODY_SIZE = 2;
+constexpr std::size_t HACK_BODY_SIZE = 4;
 
 // Message bodies follow architecture.md §5.1.1, §5.1.2, and §5.1.3.
 struct AuthA {
@@ -43,6 +45,16 @@ struct Rrep {
     std::uint8_t hopCount;
 };
 
+// Acknowledgement message bodies are defined in architecture.md §5.3.1 and §5.3.2.
+struct Ack {
+    std::uint16_t originalPacketId;
+};
+
+struct Hack {
+    std::uint16_t originalSourceId;
+    std::uint16_t originalPacketId;
+};
+
 // These functions handle bodies only. They do not check the header or signatures.
 // Null or short buffers return false without changing the output.
 bool writeAuthA(const AuthA& message, std::uint8_t* buffer, std::size_t size);
@@ -55,5 +67,9 @@ bool writeRreq(const Rreq& message, std::uint8_t* buffer, std::size_t size);
 bool readRreq(const std::uint8_t* buffer, std::size_t size, Rreq& message);
 bool writeRrep(const Rrep& message, std::uint8_t* buffer, std::size_t size);
 bool readRrep(const std::uint8_t* buffer, std::size_t size, Rrep& message);
+bool writeAck(const Ack& message, std::uint8_t* buffer, std::size_t size);
+bool readAck(const std::uint8_t* buffer, std::size_t size, Ack& message);
+bool writeHack(const Hack& message, std::uint8_t* buffer, std::size_t size);
+bool readHack(const std::uint8_t* buffer, std::size_t size, Hack& message);
 
 } // namespace lmcp
