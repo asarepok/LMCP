@@ -107,4 +107,12 @@ bool readHack(const std::uint8_t* buffer, std::size_t size, Hack& message) {
     return true;
 }
 
+bool writeModi(const Modi& message, std::uint8_t* buffer, std::size_t size) {
+    return writeIdentityRecord(message.identity, buffer, size);
+}
+
+bool readModi(const std::uint8_t* buffer, std::size_t size, Modi& message) {
+    return readIdentityRecord(buffer, size, message.identity);
+}
+
 } // namespace lmcp

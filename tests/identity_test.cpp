@@ -1,4 +1,5 @@
 #include "internal/Security.h"
+#include "internal/Messages.h"
 #include "internal/monocypher/monocypher-ed25519.h"
 #include "unity.h"
 
@@ -82,6 +83,26 @@ void test_short_or_missing_read_does_not_change_record() {
     assertRecordsEqual(expected, actual);
     TEST_ASSERT_FALSE(lmcp::readIdentityRecord(nullptr, lmcp::IDENTITY_RECORD_SIZE, actual));
     assertRecordsEqual(expected, actual);
+}
+
+void test_modi_body() {
+    const lmcp::Modi message{makeRecord()};
+    std::array<std::uint8_t, lmcp::MODI_BODY_SIZE + 1> bytes{};
+    bytes.back() = 0x7e;
+    TEST_ASSERT_TRUE(lmcp::writeModi(message, bytes.data(), lmcp::MODI_BODY_SIZE));
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(encoded.data(), bytes.data(), encoded.size());
+    TEST_ASSERT_EQUAL_HEX8(0x7e, bytes.back());
+    lmcp::Modi decoded{};
+    TEST_ASSERT_TRUE(lmcp::readModi(encoded.data(), encoded.size(), decoded));
+    assertRecordsEqual(message.identity, decoded.identity);
+
+    bytes.fill(0x7e);
+    TEST_ASSERT_FALSE(lmcp::writeModi(message, nullptr, lmcp::MODI_BODY_SIZE));
+    TEST_ASSERT_FALSE(lmcp::writeModi(message, bytes.data(), lmcp::MODI_BODY_SIZE - 1));
+    TEST_ASSERT_EACH_EQUAL_HEX8(0x7e, bytes.data(), bytes.size());
+    TEST_ASSERT_FALSE(lmcp::readModi(nullptr, lmcp::MODI_BODY_SIZE, decoded));
+    TEST_ASSERT_FALSE(lmcp::readModi(bytes.data(), lmcp::MODI_BODY_SIZE - 1, decoded));
+    assertRecordsEqual(message.identity, decoded.identity);
 }
 
 // Signed independently using an Ed25519 test key. This key must never be used on a network.
@@ -197,6 +218,7 @@ int main() {
     RUN_TEST(test_reads_identity_record_fields);
     RUN_TEST(test_short_or_missing_write_does_not_change_buffer);
     RUN_TEST(test_short_or_missing_read_does_not_change_record);
+    RUN_TEST(test_modi_body);
     RUN_TEST(test_checks_root_signature_and_rejects_changes);
     RUN_TEST(test_identity_store_accepts_only_valid_current_records);
     return UNITY_END();
