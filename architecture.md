@@ -26,7 +26,6 @@
     - [4.3.1 Session Keys](#431-session-keys)
     - [4.3.2 Encrypting Packets](#432-encrypting-packets)
     - [4.3.3 Repeated Packets](#433-repeated-packets)
-  - Security rules by message
 - [5. Message Definitions](#5-message-definitions)
   - [5.1 Authentication Messages](#51-authentication-messages)
     - [5.1.1 AUTHA](#511-autha)
@@ -35,7 +34,6 @@
   - [5.2 Routing Messages](#52-routing-messages)
     - [5.2.1 RREQ](#521-rreq)
     - [5.2.2 RREP](#522-rrep)
-    - [5.2.3 RERR](#523-rerr)
   - [5.3 Acknowledgement Messages](#53-acknowledgement-messages)
     - [5.3.1 ACK](#531-ack)
     - [5.3.2 HACK](#532-hack)
@@ -47,10 +45,7 @@
     - [5.5.2 PONG](#552-pong)
   - [5.6 Application-Data Messages](#56-application-data-messages)
     - [5.6.1 DATA and DATAI](#561-data-and-datai)
-  - Message-type numeric assignments
-  - Control-plane message formats
-  - Data-plane message formats
-  - Unknown-message handling
+  - [5.7 Unknown Messages](#57-unknown-messages)
 - [6. Routing and Forwarding](#6-routing-and-forwarding)
   - [6.1 Route Selection](#61-route-selection)
   - [6.2 Static Routes](#62-static-routes)
@@ -58,28 +53,9 @@
   - [6.4 Next-Hop Failure](#64-next-hop-failure)
   - [6.5 Hop Limit](#65-hop-limit)
   - [6.6 Routing Table](#66-routing-table)
-  - Unicast forwarding
-  - Broadcast forwarding
 - [7. Application Transport and Reliability](#7-application-transport-and-reliability)
   - [7.1 Delivery Acknowledgement](#71-delivery-acknowledgement)
-  - Application-data envelope
-  - Per-hop ACKs and retransmissions
-  - End-to-end delivery behavior
-  - Duplicate application-message handling
-  - Fragmentation policy
-- 8. Network Management and Persistence
-  - Authorized administrator commands
-  - Route and configuration management
-  - Node status, monitoring, and administrator UART interface
-  - Configuration versioning
-  - State retained across reboot
-- 9. Error Handling and Conformance
-  - Invalid and malformed packets
-  - Authentication, decryption, and replay failures
-  - Full tables, queues, and caches
-  - Timeouts and rate limits
-  - Required tests
-
+  - [7.2 Fragmentation](#72-fragmentation)
 ## 1. Introduction
 
 ### 1.1 Purpose
@@ -122,6 +98,8 @@ Roles identify what a node is authorized or configured to do. The roles assigned
 
 A node may hold more than one role.
 
+The Endpoint role describes a node's application capabilities. It is not required to send or receive application data. The application decides which authenticated peers may use its capabilities.
+
 ### 2.3 Control Plane and Data Plane
 
 The protocol has two logical planes. They share the same LoRa radio, [common packet format](#3-common-packet-format), and forwarding implementation.
@@ -137,7 +115,7 @@ The control plane carries protocol-operation and management messages, including:
 - Authorized configuration and management.
 - Network monitoring and status reporting.
 
-All nodes process the control messages required for their participation in the mesh. A node may forward control-plane messages without the Relay role.
+All nodes process the control messages required for their participation in the mesh. A node may forward control-plane messages without the Relay role, except for route requests as described in [Dynamic Route Discovery](#63-dynamic-route-discovery).
 
 #### 2.3.2 Data Plane
 
@@ -150,6 +128,8 @@ A node must have the Relay role to forward application-data packets for other no
 ### 3.1 Common Header
 
 Every LMCP packet starts with a 15-byte header. The fields appear in the order shown below.
+
+The Version field MUST be `0x01`.
 
 | Field | Data type | Size | Purpose |
 |---|---|---:|---|
@@ -166,7 +146,13 @@ Every LMCP packet starts with a 15-byte header. The fields appear in the order s
 
 For a broadcast packet, the Next Hop ID is `0xFFFF`, the broadcast address. For a unicast packet, the forwarding node sets the Next Hop ID to the next node selected from its [routing table](#66-routing-table). See [Hop Limit](#65-hop-limit) for the forwarding limit.
 
-The Source ID and Packet ID together identify a packet for duplicate detection. See [Dynamic Route Discovery](#63-dynamic-route-discovery) for how nodes use these fields to check route requests. How long nodes remember packet IDs and how IDs are reused after wraparound remain to be defined.
+A node MUST ignore a unicast packet whose Next Hop ID is not its own. It MUST NOT send a `HACK` for that packet or record it as a processed packet.
+
+The Source ID and Packet ID together identify a packet for duplicate detection. Each node uses one `uint16_t` counter for the Packet IDs of all new packets it creates. Retransmissions keep the original Packet ID. After the counter reaches `0xFFFF`, it wraps to `0`.
+
+A node MUST wait before reusing a Packet ID for a different packet, so the earlier packet, its replies, and records used to detect its duplicates have time to expire. The wait is configured for the deployment and must account for retransmissions. Nodes in the deployment must use compatible limits for retaining duplicate records and accepting delayed packets and replies.
+
+After a restart, a node MUST wait for the deployment's Packet ID reuse period before sending new packets.
 
 ### 3.2 Byte Order and Field Order
 
@@ -182,11 +168,11 @@ LMCP assumes the LoRa radio can transmit and receive packets of at least 255 byt
 
 When a node receives a packet, it checks it in this order:
 
-1. **Size:** Check that the packet contains the complete header and enough data for its message type.
+1. **Size:** Check that the packet contains the complete header. Fixed-size messages MUST have exactly the size specified for their message type. Check variable-size messages against their specified limits.
 2. **Version and network:** Check that the LMCP version is supported and the Network ID matches the node's network.
 3. **Message type:** Check that the message type is recognized.
-4. **Security:** Perform the security checks required for the message. See [Security](#4-security).
-5. **Duplicate:** Check whether a packet with the same Source ID and Packet ID has already been processed. See [Dynamic Route Discovery](#63-dynamic-route-discovery) for repeated route requests and [Delivery Acknowledgement](#71-delivery-acknowledgement) for repeated application-data packets.
+4. **Security:** Perform the security checks required for the message. For an encrypted packet being forwarded, the relay checks the visible header. Only the destination checks the authentication tag. See [Security](#4-security).
+5. **Duplicate:** Check whether a packet with the same Source ID and Packet ID has already been processed. Handle repeats according to their message rules: see [Session Keys](#431-session-keys) for `AUTHO`, [Dynamic Route Discovery](#63-dynamic-route-discovery) for route requests, and [Delivery Acknowledgement](#71-delivery-acknowledgement) for application data.
 6. **Processing:** Process or forward the packet according to its message type and destination.
 
 A node discards an invalid packet without sending an error over LoRa. The implementation must provide an option to record or display the error locally.
@@ -240,7 +226,7 @@ To check an identity record, a node uses the stored root public key to check the
 
 #### 4.1.2 Role Updates
 
-When a node's [roles](#22-roles) change, the root signs an updated identity record. The updated record is broadcast to the network. Each receiving node checks the root's signature and remembers the newest valid record version it has received for the affected node. It rejects records with older versions.
+When a node's [roles](#22-roles) change, the root signs an updated identity record. The updated record is broadcast to the network. Each receiving node checks the root's signature and that the record's Network ID matches its network. It remembers the newest valid record version it has received for the affected node and rejects records with older versions. It applies a newer record immediately when checking that node's roles, including during an active session.
 
 **Security limitation:** A node that misses an update may continue to accept the previous roles. If a removed administrator role is used by an attacker, a node that missed the update may accept unauthorized management commands. LMCP accepts this risk for now; the broadcast does not guarantee that every node receives the update.
 
@@ -249,14 +235,18 @@ When a node's [roles](#22-roles) change, the root signs an updated identity reco
 When two nodes begin communicating and have no active session, they verify each other's identity before establishing one:
 
 1. Each node provides its identity record to the other.
-2. Each node verifies the root's signature in the record it receives.
+2. Each node verifies the root's signature and checks that the record's Network ID and Node ID match the network and the peer being authenticated. It rejects a record older than the newest valid record it knows for that node.
 3. Each node sends a fresh challenge to the other.
-4. Each node creates a temporary key pair for the session. It signs its temporary public key, the challenge it receives, the Network ID, and both node IDs with its private signing key, then sends the public key and signature to its peer.
+4. Each node creates a temporary key pair for the session. It signs the fields listed below with its private signing key, then sends its temporary public key and signature to its peer.
 5. Each node checks the received signature using the public signing key in the other node's identity record.
 
 The challenge response proves that the other node holds the private signing key matching its record. Administrator-enabled nodes follow the same process as other nodes. When an operation requires a particular role, a node checks the roles in its peer's verified identity record before accepting it.
 
+For `AUTHREP` and `AUTHO`, the sender signs the following fields in order: Message type, sender's temporary public key, challenge from the node that started authentication, challenge from the other node, Network ID, ID of the node that started authentication, ID of the other node, and the sender's identity-record version. The fields use their defined sizes and byte order. The Message type identifies which authentication message carries the signature.
+
 A challenge is a `uint8_t[16]` containing 16 random bytes. Each node generates a new challenge for every authentication attempt, so an old response cannot be reused to pass a later challenge.
+
+If two nodes send `AUTHA` to each other at the same time, the node with the lower Node ID MUST stop its own authentication attempt and respond to the other node's `AUTHA`. The node with the higher Node ID MUST continue its own attempt and ignore the other node's `AUTHA`.
 
 After successful authentication, the nodes establish a session as described in [Session Keys](#431-session-keys). A session expires; its lifetime is an implementation decision. Once it expires, the nodes authenticate again before establishing a new session.
 
@@ -284,6 +274,16 @@ HKDF produces 40 bytes for the session. The first 16 bytes are the AES key for m
 
 Each node keeps only the current session. When the session ends, it deletes the temporary private key and the AES session keys.
 
+A node may start or receive a new authentication attempt while its current session is active. It keeps the current session until the new authentication succeeds or the current session expires. If the new attempt fails, the current session remains active until it expires.
+
+The node that receives `AUTHO` verifies its signature, activates the new session, and sends an [ACK](#531-ack) protected with the new session. The node that started authentication uses the new session to check the `ACK` and activates the session only after the check succeeds. Until then, it retains its existing session if one is active.
+
+If the `ACK` does not arrive, the initiating node can retransmit the same `AUTHO`. Relays forward a repeated `AUTHO` so it can reach the destination again. If the destination receives the same valid `AUTHO` again, it sends another protected `ACK` without creating another session. It keeps enough information about the completed authentication to recognize the repeat while the session is active. Retry timing and the number of attempts are implementation decisions. If the `ACK` still does not arrive within the implementation's timeout, the initiating node MUST stop retrying and report authentication failure to the application.
+
+If a node does not receive an expected reply to a protected message, it can authenticate with the other node again and establish a new session. A missing reply can also be caused by a lost packet or a failed route. If the session ends before delivery is confirmed, the node reports that delivery is unknown to the application. The application decides whether to send the message again using the new session.
+
+When application data is sent without an expected reply, the application can use a [PING](#551-ping) and wait for a [PONG](#552-pong) to check communication. If no `PONG` arrives, the nodes can establish a new session before communication resumes.
+
 #### 4.3.2 Encrypting Packets
 
 Private messages use AES-128-CCM with the following sizes:
@@ -299,7 +299,7 @@ The AES session keys stay on the nodes. Each encrypted packet carries an encrypt
 
 For each packet, the sender and receiver construct the 12-byte encryption nonce using the 8-byte session value followed by the packet's 4-byte encryption counter. The full nonce is not carried in the packet.
 
-AES-CCM uses the authentication tag to check the Version, Message type, Network ID, Source ID, Destination ID, and Packet ID fields for changes. Next Hop ID, Current Sender ID, and Hop limit are not included in this check because relays change them when forwarding the packet.
+AES-CCM uses the authentication tag to check the Version, Message type, Network ID, Source ID, Destination ID, and Packet ID fields for changes. These fields MUST be supplied to AES-CCM in that order, using their bytes from the common header. Next Hop ID, Current Sender ID, and Hop limit are not included in this check because relays change them when forwarding the packet.
 
 Each sender increases its encryption counter for every newly encrypted packet. A counter must never wrap while using the same key; the nodes must establish a new session before it would wrap.
 
@@ -312,6 +312,17 @@ To detect repeated packets, the receiving node remembers a range of counters it 
 If a packet uses a counter already accepted within the range, the node checks its authentication tag again. It does not deliver repeated application data to the application, but sends another `ACK` if the packet requested one. Other repeated packets are discarded.
 
 ## 5. Message Definitions
+
+For every encrypted message, the packet fields MUST appear in this order:
+
+| Field | Data type | Size |
+|---|---|---:|
+| Common header | [Common header](#31-common-header) | 15 bytes |
+| Encrypted message body | `uint8_t[]` | Depends on the message |
+| Encryption counter | `uint32_t` | 4 bytes |
+| Authentication tag | `uint8_t[12]` | 12 bytes |
+
+The encryption counter and authentication tag are not encrypted. See [Encrypting Packets](#432-encrypting-packets) for how they are used.
 
 ### 5.1 Authentication Messages
 
@@ -365,7 +376,6 @@ With the 15-byte common header, an `AUTHO` packet is 111 bytes.
 |---|---|---|---|
 | `RREQ` | Route Request | `0x06` | Requests a route to a destination. |
 | `RREP` | Route Reply | `0x07` | Replies to a route request with route information. |
-| `RERR` | Route Error | `0x08` | Reports a route failure. Currently used for static-route failures. |
 
 #### 5.2.1 RREQ
 
@@ -374,13 +384,13 @@ The `RREQ` message requests a route to a destination. Its body contains:
 | Field | Data type | Size |
 |---|---|---:|
 | Requested Destination ID | `uint16_t` | 2 bytes |
-| Requester sequence number | `uint16_t` | 2 bytes |
+| Requester sequence number | `uint32_t` | 4 bytes |
 | Hop count | `uint8_t` | 1 byte |
-| **Total body** | | **5 bytes** |
+| **Total body** | | **7 bytes** |
 
 An `RREQ` is broadcast. Its common header carries the requester's Source ID, and its Destination ID and Next Hop ID are `0xFFFF`. `RREQ` is not protected.
 
-With the 15-byte common header, an `RREQ` is 20 bytes.
+With the 15-byte common header, an `RREQ` is 22 bytes.
 
 #### 5.2.2 RREP
 
@@ -388,48 +398,32 @@ The `RREP` message replies to a route request. Its body contains:
 
 | Field | Data type | Size |
 |---|---|---:|
-| Destination sequence number | `uint16_t` | 2 bytes |
+| Destination sequence number | `uint32_t` | 4 bytes |
 | Hop count | `uint8_t` | 1 byte |
-| **Total body** | | **3 bytes** |
+| **Total body** | | **5 bytes** |
 
 The common header's Source ID identifies the node whose route was requested, and its Destination ID identifies the requester. An `RREP` is sent by unicast and uses `HACK`. `RREP` is not protected. See [Dynamic Route Discovery](#63-dynamic-route-discovery) for how nodes use and update its fields.
 
-With the 15-byte common header, an `RREP` is 18 bytes.
+With the 15-byte common header, an `RREP` is 20 bytes.
 
 **Security limitation:** Unprotected `RREQ` and `RREP` messages can be forged. False routing information can disrupt communication.
-
-#### 5.2.3 RERR
-
-The `RERR` message reports a route failure to an administrator-enabled node. Its body contains:
-
-| Field | Data type | Size |
-|---|---|---:|
-| Affected Destination ID | `uint16_t` | 2 bytes |
-| Failed Next Hop ID | `uint16_t` | 2 bytes |
-| **Total body** | | **4 bytes** |
-
-The affected destination is the destination of the failed route. The failed next hop is the node that did not acknowledge the packet. See [Next-Hop Failure](#64-next-hop-failure).
-
-The reporting node MUST encrypt the `RERR` body using its session with the administrator-enabled node. The common header remains visible for forwarding. The authentication tag protects the header fields listed in [Encrypting Packets](#432-encrypting-packets); it does not protect the fields that forwarding nodes change. The reporting node needs a route and an active session with the administrator-enabled node to send the report.
-
-An `RERR` is 35 bytes: the 15-byte common header, the 4-byte body, the 4-byte encryption counter, and the 12-byte authentication tag.
 
 ### 5.3 Acknowledgement Messages
 
 | Message type | General name | Header value (`uint8_t`) | Purpose |
 |---|---|---|---|
-| `ACK` | Delivery Acknowledgement | `0x09` | Confirms delivery to the destination when requested. |
+| `ACK` | Delivery Acknowledgement | `0x09` | Confirms delivery of application data or completion of authentication. |
 | `HACK` | Hop Acknowledgement | `0x0A` | Confirms receipt by the next hop. |
 
 #### 5.3.1 ACK
 
-An `ACK` confirms delivery of an application-data packet. Its body contains:
+An `ACK` confirms delivery of an application-data packet or completion of an `AUTHO` exchange. Its body contains:
 
 | Field | Data type | Size |
 |---|---|---:|
 | Original Packet ID | `uint16_t` | 2 bytes |
 
-The common header's Destination ID identifies the sender of the original packet. The `ACK` MUST be protected using the session between the two nodes, as described in [Encrypting Packets](#432-encrypting-packets). The destination checks the authentication tag before accepting the acknowledgement.
+The common header's Destination ID identifies the sender of the original packet. The `ACK` MUST be protected using the session between the two nodes, as described in [Encrypting Packets](#432-encrypting-packets). For an `AUTHO` acknowledgement, it uses the newly established session. The destination checks the authentication tag before accepting the acknowledgement.
 
 An `ACK` is 33 bytes: the 15-byte common header, the 2-byte body, the 4-byte encryption counter, and the 12-byte authentication tag. See [Delivery Acknowledgement](#71-delivery-acknowledgement).
 
@@ -443,7 +437,15 @@ A `HACK` confirms receipt of a packet by the next hop. Its body contains:
 | Original Packet ID | `uint16_t` | 2 bytes |
 | **Total body** | | **4 bytes** |
 
-The two fields identify the packet being acknowledged. With the 15-byte common header, a `HACK` is 19 bytes before any security information. See [Next-Hop Failure](#64-next-hop-failure).
+The two fields identify the packet being acknowledged. `HACK` is not protected. With the 15-byte common header, a `HACK` is 19 bytes. See [Next-Hop Failure](#64-next-hop-failure).
+
+`HACK` is sent directly to the node identified by the received packet's Current Sender ID. Its Destination ID and Next Hop ID are both set to that node's ID, and its Hop limit is `1`. The sender matches the `HACK` to the expected next hop and the original Source ID and Packet ID.
+
+`DATA`, `RREP`, `PING`, and `PONG` use `HACK`. Other message types do not. A `HACK` MUST NOT be sent in response to another `HACK` or to a broadcast.
+
+When a node receives a repeated packet that uses `HACK`, it sends `HACK` again if it can accept the packet for delivery or forwarding. It handles the repeated packet according to the rules for that message type. If a relay has no route to the destination, it follows the rule in [Next-Hop Failure](#64-next-hop-failure).
+
+**Security limitation:** A forged `HACK` can make a node believe that the next hop received a packet when it did not.
 
 ### 5.4 Network Management Messages
 
@@ -451,6 +453,10 @@ The two fields identify the packet being acknowledged. With the 15-byte common h
 |---|---|---|---|
 | `MODI` | Identity Update | `0x0B` | Broadcasts an updated identity record. |
 | `SRC` | Static Route Configuration | `0x0C` | Broadcasts a complete static route. |
+
+Each node remembers the Source ID and Packet ID of the first valid `SRC` or `MODI` it receives. If the Hop limit permits forwarding, it forwards that copy once. A node that creates either message remembers those fields before broadcasting it. Nodes outside a static route also forward its `SRC`; only nodes on the route install its entries.
+
+To try an `SRC` or `MODI` broadcast again, the sender creates a new packet with a new Packet ID. For `SRC`, the administrator signs the new packet. A node forwards a valid new `SRC` packet even if it has already accepted that route configuration; it does not install the same configuration again.
 
 #### 5.4.1 SRC
 
@@ -465,17 +471,17 @@ An administrator-enabled node broadcasts an `SRC` message containing the complet
 | Administrator's signature | `uint8_t[64]` | 64 bytes |
 | **Total body** | | **172 bytes + 2 bytes per node** |
 
-The Route node IDs are listed in travel order, starting with the source and ending with the destination. Node count is the number of IDs in the list. The Destination ID and Next Hop ID in the common header are `0xFFFF`, because the packet is broadcast.
+The Route node IDs are listed in travel order, starting with the source and ending with the destination. Node count is the number of IDs in the list and MUST be at least `2`. The packet size MUST match the Node count. The Destination ID and Next Hop ID in the common header are `0xFFFF`, because the packet is broadcast.
 
 With the 15-byte common header, an `SRC` packet uses 187 bytes plus 2 bytes per node in the route. An `SRC` can therefore carry at most 34 node IDs in a 255-byte packet. This limit includes the source and destination.
 
 The administrator creates the **Administrator's signature** field using its private signing key. The signed data is the common-header fields Version, Message type, Network ID, Source ID, Destination ID, and Packet ID in that order, followed by the message-body fields in their listed order, excluding the Administrator's signature field. All of these values are covered by one signature.
 
-Before installing the entry, the receiving node MUST verify the root's signature on the administrator's identity record, check that the record grants the Administrator role, confirm that the record's Network ID and Node ID match the common header's Network ID and Source ID, and verify the Administrator's signature.
+Before installing the entry, the receiving node MUST verify the root's signature on the administrator's identity record, reject the record if it is older than the newest valid record it knows for that administrator, check that the record grants the Administrator role, confirm that the record's Network ID and Node ID match the common header's Network ID and Source ID, and verify the Administrator's signature.
 
-The Configuration counter increases for every new `SRC` sent by an administrator-enabled node. The administrator MUST retain its counter across restarts and MUST NOT reuse a counter value. A node installing an entry MUST remember the highest verified counter it has accepted from that administrator across restarts and reject an `SRC` with the same or a lower counter. A retransmission of the same `SRC` keeps its counter.
+The Configuration counter increases for every new route configuration sent by an administrator-enabled node. The administrator MUST retain its counter across restarts and MUST NOT reuse a counter value. A node installing an entry MUST remember across restarts the highest verified counter it has accepted from that administrator for that route. A route is identified by the source and destination IDs in its route list. The node MUST NOT install a configuration with the same or a lower counter for that route. A new broadcast attempt for the same configuration keeps its counter.
 
-An `SRC` can arrive late or be missed. A node that has not received a newer configuration may still accept an older, validly signed `SRC`. If a newer `SRC` is accepted first, a later `SRC` with a lower counter is rejected, even if it configures a different route.
+An `SRC` can arrive late or be missed. A node that has not received a newer configuration for a route may still accept an older, validly signed `SRC` for that route.
 
 #### 5.4.2 MODI
 
@@ -518,7 +524,7 @@ A `PONG` is 33 bytes: the 15-byte common header, the 2-byte body, the 4-byte enc
 
 | Message type | General name | Header value (`uint8_t`) | Purpose |
 |---|---|---|---|
-| `DATA` | Application Data with Hop ACKs | `0x01` | Carries application data with hop ACKs when sent by unicast. |
+| `DATA` | Application Data with Hop ACKs | `0x01` | Carries application data with hop ACKs. |
 | `DATAI` | Application Data without Hop ACKs | `0x02` | Carries application data without hop ACKs. |
 
 #### 5.6.1 DATA and DATAI
@@ -530,11 +536,17 @@ A `PONG` is 33 bytes: the 15-byte common header, the 2-byte body, the 4-byte enc
 | Flags | `uint8_t` | 1 byte |
 | Application data | `uint8_t[]` | Remaining body |
 
-In Flags, bit 0 is set to `1` when the sending application requests a delivery acknowledgement. Bits 1–7 are reserved and MUST be set to `0`. For broadcast packets, bit 0 MUST be set to `0`. See [Delivery Acknowledgement](#71-delivery-acknowledgement).
+In Flags, bit 0 is set to `1` when the sending application requests a delivery acknowledgement. Bits 1–7 are reserved and MUST be set to `0`. See [Delivery Acknowledgement](#71-delivery-acknowledgement).
 
-For unicast, the message type tells forwarding nodes whether to send hop acknowledgements: `DATA` uses `HACK`, while `DATAI` does not.
+`DATA` and `DATAI` MUST be sent by unicast. A node MUST discard a broadcast `DATA` or `DATAI` packet. The message type tells forwarding nodes whether to send hop acknowledgements: `DATA` uses `HACK`, while `DATAI` does not.
+
+`DATA` and `DATAI` MUST use the session between the sender and destination to encrypt and protect the message body, as described in [Encrypting Packets](#432-encrypting-packets).
 
 For an encrypted packet with a 255-byte limit, the application data can be up to 223 bytes. The common header, encryption counter, authentication tag, and Flags field use the remaining 32 bytes.
+
+### 5.7 Unknown Messages
+
+A node MUST discard a packet with an unrecognized Message type. See [Checking Received Packets](#34-checking-received-packets).
 
 ## 6. Routing and Forwarding
 
@@ -550,13 +562,19 @@ Static routing is optional. It allows an administrator to choose a path instead 
 
 To configure a static path, an administrator-enabled node broadcasts one [SRC](#541-src) containing the complete path. Each node on the path uses the list to install its next-hop entry: the destination is the last node in the list, and the next hop is the node immediately after it. The hop count is the number of hops from that node to the destination. The destination does not need an entry to itself.
 
-If a static route fails during unicast, the node removes it from its routing table and reports the failure using `RERR`. It then uses an available dynamic route or starts [dynamic route discovery](#63-dynamic-route-discovery). An administrator-enabled node can broadcast an alternative static route. The removed static route must be added again if it is to be used again. See [Next-Hop Failure](#64-next-hop-failure) for how a node detects the failure.
+Every intermediate node on a static path MUST have the Relay role.
+
+If a static route fails during unicast, the node removes it from its routing table and reports the failure to its local application. It uses an available dynamic route or starts [dynamic route discovery](#63-dynamic-route-discovery). An administrator-enabled node can broadcast an alternative static route. The removed static route must be added again if it is to be used again. See [Next-Hop Failure](#64-next-hop-failure) for how a node detects the failure.
 
 ### 6.3 Dynamic Route Discovery
 
 When a node needs a route to a destination and has no valid route, it broadcasts a route request (RREQ). A broadcast is sent to all nodes within radio range. The RREQ asks the network for a route to the destination. It carries the requester's own sequence number and a hop count, which the requester sets to `0`.
 
+Any node can start an RREQ or answer an RREQ requesting a route to itself. Only a relay-enabled node may forward another node's RREQ.
+
 Nodes identify an RREQ using its Source ID and Packet ID. The requester remembers those values before broadcasting. When another node receives an RREQ, it checks whether it has already processed a request with the same Source ID and Packet ID. If it has, the node discards the repeated request without processing or forwarding it. Otherwise, it remembers the two values and processes the request.
+
+To try route discovery again, the requester creates a new `RREQ` with a new Packet ID.
 
 When a node receives an RREQ for the first time, it adds `1` to the RREQ's hop count and applies the dynamic-route selection rules below. If it accepts the route back to the requester, it adds or updates its [routing-table entry](#66-routing-table) with:
 
@@ -611,7 +629,7 @@ After the reply reaches A, the routing tables contain these entries for reaching
 
 These tables show only the entries created by this example.
 
-Each destination maintains a destination sequence number and increases it when generating newer routing information about itself. Nodes use that number to tell which routing information is newer.
+Each node maintains a 4-byte destination sequence number. It increases the number once when creating a new `RREQ` or `RREP`; retransmissions and forwarding keep the original number. It MUST retain the sequence number across restarts and MUST NOT wrap it. Nodes use the number to tell which routing information is newer.
 
 When choosing between dynamic routes to the same destination, a node:
 
@@ -622,6 +640,8 @@ When choosing between dynamic routes to the same destination, a node:
 ### 6.4 Next-Hop Failure
 
 Unicast packets are addressed to one destination. When a node sends a unicast packet that requires a hop acknowledgement, the next hop sends `HACK` to confirm that it received the packet. If the sending node does not receive a `HACK` after its attempts, it discards the packet and treats the next hop as unreachable. The implementation chooses the number and timing of attempts.
+
+If a relay receives a unicast packet for another node and has no route to its destination, it MUST drop the packet without sending `HACK`. It does not buffer the packet or start route discovery for that forwarded packet. The previous node can retry and, if it receives no `HACK`, remove its route through the relay. When that node needs the route again, it can start route discovery.
 
 Broadcast packets do not use hop ACKs.
 
@@ -635,6 +655,8 @@ A hop is one transmission from a node to the next node. The Hop limit controls h
 - If the Hop limit is `1` or `0`, the node does not forward the packet.
 
 The destination can accept a packet with a Hop limit of `1`. A node can also process a broadcast received with a Hop limit of `1`, but it must not forward that broadcast.
+
+If stale routes cause a packet to loop, the Hop limit stops that packet from circulating indefinitely. The stale routes may remain, so later packets may follow the same loop until a route is removed or rediscovered.
 
 The implementation chooses the initial Hop limit. As a guide, a path that passes through all `N` nodes in a network needs `N - 1` hops. For example, a path through four nodes needs a Hop limit of at least `3`.
 
@@ -664,5 +686,15 @@ A hop acknowledgement (`HACK`) confirms receipt by the next hop. A delivery ackn
 Broadcast packets do not use delivery acknowledgements.
 
 When the sender retransmits a packet, it sends the same encrypted packet with the same Source ID, Packet ID, encryption counter, and authentication tag. If the destination receives that packet again, it handles the repeated packet as described in [Repeated Packets](#433-repeated-packets).
+
+When a relay receives a repeated `DATA` or `DATAI` packet, it forwards the packet again if it is not already waiting to forward that packet. If it is already handling the packet, it continues that attempt without adding another copy to its queue. For `DATA`, the relay sends `HACK` again. `DATAI` does not use `HACK`.
+
+For a stream of updates, applications can acknowledge a group of updates instead of requesting a delivery `ACK` for every packet. The application determines the group size and sends the group acknowledgement as application data. A delivery `ACK` confirms only the individual packet it identifies; it does not confirm a group.
+
+If the group acknowledgement does not arrive, the sending application can use `PING` and `PONG` to check communication. The group size and when to perform the check are implementation choices.
+
+### 7.2 Fragmentation
+
+LMCP does not handle fragmentation for now. Application data MUST fit in one packet. If the data is too large, the send operation MUST fail and report the error to the application. See [DATA and DATAI](#561-data-and-datai) for the encrypted-packet limit.
 
 
