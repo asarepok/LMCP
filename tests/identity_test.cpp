@@ -207,6 +207,64 @@ void test_identity_store_accepts_only_valid_current_records() {
     TEST_ASSERT_TRUE(empty.accept(first, rootKey, 0x1234, 0x5678) == lmcp::IdentityResult::Full);
 }
 
+void test_authentication_response_signatures() {
+    // Fixed test key and signature generated independently for the §4.2 field order.
+    std::uint8_t seed[32];
+    for (std::size_t i = 0; i < sizeof(seed); ++i) seed[i] = static_cast<std::uint8_t>(i);
+    std::uint8_t privateKey[64], publicKey[32], signature[64];
+    crypto_ed25519_key_pair(privateKey, publicKey, seed);
+    lmcp::AuthenticationResponse response{};
+    response.messageType = lmcp::MessageType::AUTHREP;
+    for (std::size_t i = 0; i < 32; ++i) response.temporaryPublicKey[i] = static_cast<std::uint8_t>(i);
+    for (std::size_t i = 0; i < 16; ++i) {
+        response.initiatorChallenge[i] = static_cast<std::uint8_t>(0x20 + i);
+        response.responderChallenge[i] = static_cast<std::uint8_t>(0x30 + i);
+    }
+    response.networkId = 0x1234;
+    response.initiatorId = 0x5678;
+    response.responderId = 0x9abc;
+    response.senderRecordVersion = 0xdef0;
+    const std::uint8_t expected[] = {
+        0x1b,0x6f,0xab,0x89,0x5b,0xe0,0xfa,0x62,0xeb,0x27,0xf0,0xf2,0xf2,0x5f,0x0c,0x05,
+        0xcd,0x8e,0xbb,0xe4,0x8c,0x76,0xf4,0xec,0xfe,0xb9,0x99,0xa8,0xc6,0x4d,0x94,0xe7,
+        0xa9,0xa3,0xc0,0x91,0x56,0xa0,0x9f,0xb3,0x48,0x66,0xc5,0x54,0xee,0xbb,0x8e,0x27,
+        0x01,0x87,0x6b,0x42,0x33,0xf1,0x75,0x39,0x0d,0x53,0xd1,0x83,0xf2,0x00,0x01,0x00
+    };
+    TEST_ASSERT_TRUE(lmcp::signAuthenticationResponse(response, privateKey, signature));
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(expected, signature, sizeof(expected));
+    TEST_ASSERT_TRUE(lmcp::verifyAuthenticationResponse(response, publicKey, expected));
+    auto changed = response;
+    changed.messageType = lmcp::MessageType::AUTHO;
+    TEST_ASSERT_FALSE(lmcp::verifyAuthenticationResponse(changed, publicKey, signature));
+    changed = response; changed.temporaryPublicKey[0] ^= 1;
+    TEST_ASSERT_FALSE(lmcp::verifyAuthenticationResponse(changed, publicKey, signature));
+    changed = response; changed.initiatorChallenge[0] ^= 1;
+    TEST_ASSERT_FALSE(lmcp::verifyAuthenticationResponse(changed, publicKey, signature));
+    changed = response; changed.responderChallenge[0] ^= 1;
+    TEST_ASSERT_FALSE(lmcp::verifyAuthenticationResponse(changed, publicKey, signature));
+    changed = response; changed.networkId ^= 1;
+    TEST_ASSERT_FALSE(lmcp::verifyAuthenticationResponse(changed, publicKey, signature));
+    changed = response; changed.initiatorId ^= 1;
+    TEST_ASSERT_FALSE(lmcp::verifyAuthenticationResponse(changed, publicKey, signature));
+    changed = response; changed.responderId ^= 1;
+    TEST_ASSERT_FALSE(lmcp::verifyAuthenticationResponse(changed, publicKey, signature));
+    changed = response; changed.senderRecordVersion ^= 1;
+    TEST_ASSERT_FALSE(lmcp::verifyAuthenticationResponse(changed, publicKey, signature));
+    std::uint8_t wrongKey[32]{};
+    TEST_ASSERT_FALSE(lmcp::verifyAuthenticationResponse(response, wrongKey, signature));
+    signature[0] ^= 1;
+    TEST_ASSERT_FALSE(lmcp::verifyAuthenticationResponse(response, publicKey, signature));
+    changed = response; changed.messageType = lmcp::MessageType::AUTHO;
+    TEST_ASSERT_TRUE(lmcp::signAuthenticationResponse(changed, privateKey, signature));
+    TEST_ASSERT_TRUE(lmcp::verifyAuthenticationResponse(changed, publicKey, signature));
+    std::uint8_t unchanged[64];
+    for (auto& byte : unchanged) byte = 0x7e;
+    changed.messageType = lmcp::MessageType::AUTHA;
+    TEST_ASSERT_FALSE(lmcp::signAuthenticationResponse(changed, privateKey, unchanged));
+    TEST_ASSERT_EACH_EQUAL_HEX8(0x7e, unchanged, sizeof(unchanged));
+    TEST_ASSERT_FALSE(lmcp::verifyAuthenticationResponse(changed, publicKey, signature));
+}
+
 } // namespace
 
 void setUp() {}
@@ -221,5 +279,6 @@ int main() {
     RUN_TEST(test_modi_body);
     RUN_TEST(test_checks_root_signature_and_rejects_changes);
     RUN_TEST(test_identity_store_accepts_only_valid_current_records);
+    RUN_TEST(test_authentication_response_signatures);
     return UNITY_END();
 }

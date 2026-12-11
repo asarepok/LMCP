@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include "Packet.h"
 
 namespace lmcp {
 
@@ -34,6 +35,31 @@ bool verifyIdentityRecord(const IdentityRecord& record, const std::uint8_t* root
 // Checking the newest known record version is handled separately.
 bool verifyPeerIdentity(const IdentityRecord& record, const std::uint8_t* rootPublicKey,
                         std::uint16_t networkId, std::uint16_t peerId);
+
+// Fields signed for AUTHREP and AUTHO, in the order specified by architecture.md §4.2.
+struct AuthenticationResponse {
+    MessageType messageType;
+    std::uint8_t temporaryPublicKey[32];
+    std::uint8_t initiatorChallenge[16];
+    std::uint8_t responderChallenge[16];
+    std::uint16_t networkId;
+    std::uint16_t initiatorId;
+    std::uint16_t responderId;
+    std::uint16_t senderRecordVersion;
+};
+
+constexpr std::size_t AUTH_RESPONSE_SIGNED_SIZE = 73;
+constexpr std::size_t SIGNING_PRIVATE_KEY_SIZE = 64;
+constexpr std::size_t SIGNATURE_SIZE = 64;
+
+// The private key is Monocypher's 64-byte Ed25519 key. On failure signature is unchanged.
+bool signAuthenticationResponse(const AuthenticationResponse& response,
+                                const std::uint8_t (&privateKey)[SIGNING_PRIVATE_KEY_SIZE],
+                                std::uint8_t (&signature)[SIGNATURE_SIZE]);
+// Use the public key from the sender's verified identity record.
+bool verifyAuthenticationResponse(const AuthenticationResponse& response,
+                                  const std::uint8_t (&publicKey)[SIGNING_PUBLIC_KEY_SIZE],
+                                  const std::uint8_t (&signature)[SIGNATURE_SIZE]);
 
 // The newest verified version and roles known for a node. See architecture.md §4.1.2.
 struct KnownIdentity {

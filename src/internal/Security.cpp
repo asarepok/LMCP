@@ -6,6 +6,39 @@
 
 namespace lmcp {
 
+namespace {
+// Both peers must sign the same bytes, regardless of the C++ structure layout. See §4.2.
+bool authenticationBytes(const AuthenticationResponse& response, std::uint8_t* bytes) {
+    if (response.messageType != MessageType::AUTHREP && response.messageType != MessageType::AUTHO) return false;
+    bytes[0] = static_cast<std::uint8_t>(response.messageType);
+    std::memcpy(bytes + 1, response.temporaryPublicKey, 32);
+    std::memcpy(bytes + 33, response.initiatorChallenge, 16);
+    std::memcpy(bytes + 49, response.responderChallenge, 16);
+    detail::writeUint16(bytes + 65, response.networkId);
+    detail::writeUint16(bytes + 67, response.initiatorId);
+    detail::writeUint16(bytes + 69, response.responderId);
+    detail::writeUint16(bytes + 71, response.senderRecordVersion);
+    return true;
+}
+} // namespace
+
+bool signAuthenticationResponse(const AuthenticationResponse& response,
+                                const std::uint8_t (&privateKey)[SIGNING_PRIVATE_KEY_SIZE],
+                                std::uint8_t (&signature)[SIGNATURE_SIZE]) {
+    std::uint8_t bytes[AUTH_RESPONSE_SIGNED_SIZE];
+    if (!authenticationBytes(response, bytes)) return false;
+    crypto_ed25519_sign(signature, privateKey, bytes, sizeof(bytes));
+    return true;
+}
+
+bool verifyAuthenticationResponse(const AuthenticationResponse& response,
+                                  const std::uint8_t (&publicKey)[SIGNING_PUBLIC_KEY_SIZE],
+                                  const std::uint8_t (&signature)[SIGNATURE_SIZE]) {
+    std::uint8_t bytes[AUTH_RESPONSE_SIGNED_SIZE];
+    if (!authenticationBytes(response, bytes)) return false;
+    return crypto_ed25519_check(signature, publicKey, bytes, sizeof(bytes)) == 0;
+}
+
 bool writeIdentityRecord(const IdentityRecord& record, std::uint8_t* buffer, std::size_t size) {
     if (buffer == nullptr || size < IDENTITY_RECORD_SIZE) return false;
 
