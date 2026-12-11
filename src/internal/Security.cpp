@@ -38,4 +38,10 @@ bool verifyIdentityRecord(const IdentityRecord& record, const std::uint8_t* root
                                 IDENTITY_RECORD_SIZE - ROOT_SIGNATURE_SIZE) == 0;
 }
 
+bool verifyPeerIdentity(const IdentityRecord& record, const std::uint8_t* rootPublicKey,
+                        std::uint16_t networkId, std::uint16_t peerId) {
+    return record.networkId == networkId && record.nodeId == peerId &&
+           verifyIdentityRecord(record, rootPublicKey);
+}
+
 } // namespace lmcp

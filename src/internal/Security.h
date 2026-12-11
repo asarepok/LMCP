@@ -30,4 +30,9 @@ bool readIdentityRecord(const std::uint8_t* buffer, std::size_t size, IdentityRe
 // This does not check the network, node ID, roles, or record version.
 bool verifyIdentityRecord(const IdentityRecord& record, const std::uint8_t* rootPublicKey);
 
+// Check the signature and match the record to the network and peer. See architecture.md §4.2.
+// Checking the newest known record version is handled separately.
+bool verifyPeerIdentity(const IdentityRecord& record, const std::uint8_t* rootPublicKey,
+                        std::uint16_t networkId, std::uint16_t peerId);
+
 } // namespace lmcp

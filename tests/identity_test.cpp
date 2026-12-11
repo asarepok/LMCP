@@ -98,6 +98,10 @@ void test_checks_root_signature_and_rejects_changes() {
     auto record = makeRecord();
     for (std::size_t i = 0; i < sizeof(signature); ++i) record.rootSignature[i] = signature[i];
     TEST_ASSERT_TRUE(lmcp::verifyIdentityRecord(record, rootKey));
+    TEST_ASSERT_TRUE(lmcp::verifyPeerIdentity(record, rootKey, 0x1234, 0x5678));
+    TEST_ASSERT_FALSE(lmcp::verifyPeerIdentity(record, rootKey, 0x1235, 0x5678));
+    TEST_ASSERT_FALSE(lmcp::verifyPeerIdentity(record, rootKey, 0x1234, 0x5679));
+    TEST_ASSERT_FALSE(lmcp::verifyPeerIdentity(record, nullptr, 0x1234, 0x5678));
     TEST_ASSERT_FALSE(lmcp::verifyIdentityRecord(record, nullptr));
     auto changed = record; changed.networkId ^= 1;
     TEST_ASSERT_FALSE(lmcp::verifyIdentityRecord(changed, rootKey));
@@ -111,6 +115,7 @@ void test_checks_root_signature_and_rejects_changes() {
     TEST_ASSERT_FALSE(lmcp::verifyIdentityRecord(changed, rootKey));
     changed = record; changed.rootSignature[0] ^= 1;
     TEST_ASSERT_FALSE(lmcp::verifyIdentityRecord(changed, rootKey));
+    TEST_ASSERT_FALSE(lmcp::verifyPeerIdentity(changed, rootKey, 0x1234, 0x5678));
     std::uint8_t otherKey[32]{};
     TEST_ASSERT_FALSE(lmcp::verifyIdentityRecord(record, otherKey));
 }
