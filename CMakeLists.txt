@@ -5,6 +5,19 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+set(MBEDTLS_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.deps/mbedtls" CACHE PATH "Mbed TLS source directory")
+if(NOT EXISTS "${MBEDTLS_ROOT}/CMakeLists.txt")
+  message(FATAL_ERROR "Mbed TLS is missing. Run: git clone --branch mbedtls-3.6.8 --depth 1 --recurse-submodules https://github.com/Mbed-TLS/mbedtls.git .deps/mbedtls")
+endif()
+
+function(add_lmcp_mbedtls)
+  set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
+  set(ENABLE_PROGRAMS OFF)
+  set(ENABLE_TESTING OFF)
+  add_subdirectory("${MBEDTLS_ROOT}" "${CMAKE_CURRENT_BINARY_DIR}/mbedtls" EXCLUDE_FROM_ALL)
+endfunction()
+add_lmcp_mbedtls()
+
 add_library(lmcp
   src/LMCP.cpp
   src/internal/Packet.cpp
@@ -15,6 +28,7 @@ add_library(lmcp
   src/internal/Routing.cpp
 )
 target_include_directories(lmcp PUBLIC src)
+target_link_libraries(lmcp PUBLIC mbedcrypto)
 
 include(CTest)
 if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/environment_check.cpp")

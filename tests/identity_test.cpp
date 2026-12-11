@@ -1,6 +1,9 @@
 #include "internal/Security.h"
 #include "internal/Messages.h"
 #include "internal/monocypher/monocypher-ed25519.h"
+#include "mbedtls/hkdf.h"
+#include "mbedtls/md.h"
+#include "mbedtls/ccm.h"
 #include "unity.h"
 
 #include <array>
@@ -374,6 +377,46 @@ void test_temporary_key_exchange() {
     TEST_ASSERT_EACH_EQUAL_HEX8(0, bobSecret, sizeof(bobSecret));
 }
 
+void test_mbedtls_hkdf_available() {
+    // RFC 5869 test case 1 checks the linked library with known SHA-256 inputs.
+    const std::uint8_t key[22] = {
+        0x0b,0x0b,0x0b,0x0b,0x0b,0x0b,0x0b,0x0b,0x0b,0x0b,0x0b,
+        0x0b,0x0b,0x0b,0x0b,0x0b,0x0b,0x0b,0x0b,0x0b,0x0b,0x0b
+    };
+    const std::uint8_t salt[] = {0x00,0x01,0x02,0x03,0x04,0x05,0x06,0x07,0x08,0x09,0x0a,0x0b,0x0c};
+    const std::uint8_t info[] = {0xf0,0xf1,0xf2,0xf3,0xf4,0xf5,0xf6,0xf7,0xf8,0xf9};
+    const std::uint8_t expected[] = {
+        0x3c,0xb2,0x5f,0x25,0xfa,0xac,0xd5,0x7a,0x90,0x43,0x4f,0x64,0xd0,0x36,0x2f,0x2a,
+        0x2d,0x2d,0x0a,0x90,0xcf,0x1a,0x5a,0x4c,0x5d,0xb0,0x2d,0x56,0xec,0xc4,0xc5,0xbf,
+        0x34,0x00,0x72,0x08,0xd5,0xb8,0x87,0x18,0x58,0x65
+    };
+    std::uint8_t output[sizeof(expected)]{};
+    const auto* sha256 = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+    TEST_ASSERT_NOT_NULL(sha256);
+    TEST_ASSERT_EQUAL_INT(0, mbedtls_hkdf(sha256, salt, sizeof(salt), key, sizeof(key),
+                                          info, sizeof(info), output, sizeof(output)));
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(expected, output, sizeof(expected));
+}
+
+void test_mbedtls_ccm_available() {
+    const std::uint8_t key[16]{};
+    const std::uint8_t nonce[12]{};
+    const std::uint8_t plain[] = {0x12, 0x34, 0x56};
+    std::uint8_t encrypted[sizeof(plain)]{}, decrypted[sizeof(plain)]{}, tag[12]{};
+    mbedtls_ccm_context context;
+    mbedtls_ccm_init(&context);
+    const int keyResult = mbedtls_ccm_setkey(&context, MBEDTLS_CIPHER_ID_AES, key, 128);
+    const int encryptResult = keyResult == 0 ? mbedtls_ccm_encrypt_and_tag(
+        &context, sizeof(plain), nonce, sizeof(nonce), nullptr, 0, plain, encrypted, tag, sizeof(tag)) : -1;
+    const int decryptResult = encryptResult == 0 ? mbedtls_ccm_auth_decrypt(
+        &context, sizeof(plain), nonce, sizeof(nonce), nullptr, 0, encrypted, decrypted, tag, sizeof(tag)) : -1;
+    mbedtls_ccm_free(&context);
+    TEST_ASSERT_EQUAL_INT(0, keyResult);
+    TEST_ASSERT_EQUAL_INT(0, encryptResult);
+    TEST_ASSERT_EQUAL_INT(0, decryptResult);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(plain, decrypted, sizeof(plain));
+}
+
 } // namespace
 
 void setUp() {}
@@ -391,5 +434,7 @@ int main() {
     RUN_TEST(test_authentication_response_signatures);
     RUN_TEST(test_secure_random_interface);
     RUN_TEST(test_temporary_key_exchange);
+    RUN_TEST(test_mbedtls_hkdf_available);
+    RUN_TEST(test_mbedtls_ccm_available);
     return UNITY_END();
 }
