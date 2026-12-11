@@ -6,6 +6,7 @@
 namespace lmcp {
 
 constexpr std::size_t HEADER_SIZE = 15;
+constexpr std::size_t MAX_PACKET_SIZE = 255;
 constexpr std::uint8_t PROTOCOL_VERSION = 0x01;
 
 // Message type values are defined in architecture.md §5.

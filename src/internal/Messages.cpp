@@ -115,4 +115,33 @@ bool readModi(const std::uint8_t* buffer, std::size_t size, Modi& message) {
     return readIdentityRecord(buffer, size, message.identity);
 }
 
+bool writePong(const Pong& message, std::uint8_t* buffer, std::size_t size) {
+    if (buffer == nullptr || size < PONG_BODY_SIZE) return false;
+    detail::writeUint16(buffer, message.pingPacketId);
+    return true;
+}
+
+bool readPong(const std::uint8_t* buffer, std::size_t size, Pong& message) {
+    if (buffer == nullptr || size < PONG_BODY_SIZE) return false;
+    message.pingPacketId = detail::readUint16(buffer);
+    return true;
+}
+
+bool writeData(const Data& message, std::uint8_t* buffer, std::size_t size) {
+    if (buffer == nullptr || message.size > MAX_APPLICATION_DATA_SIZE ||
+        size < message.size + 1 || (message.size != 0 && message.data == nullptr)) return false;
+    if (message.size != 0) std::memmove(buffer + 1, message.data, message.size);
+    buffer[0] = message.acknowledgementRequested ? 1 : 0;
+    return true;
+}
+
+bool readData(const std::uint8_t* buffer, std::size_t size, Data& message) {
+    if (buffer == nullptr || size == 0 || size > MAX_APPLICATION_DATA_SIZE + 1 ||
+        (buffer[0] & 0xfe) != 0) return false;
+    message.acknowledgementRequested = (buffer[0] & 1) != 0;
+    message.data = buffer + 1;
+    message.size = size - 1;
+    return true;
+}
+
 } // namespace lmcp

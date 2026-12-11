@@ -15,6 +15,9 @@ constexpr std::size_t RREP_BODY_SIZE = 5;
 constexpr std::size_t ACK_BODY_SIZE = 2;
 constexpr std::size_t HACK_BODY_SIZE = 4;
 constexpr std::size_t MODI_BODY_SIZE = IDENTITY_RECORD_SIZE;
+constexpr std::size_t PING_BODY_SIZE = 0;
+constexpr std::size_t PONG_BODY_SIZE = 2;
+constexpr std::size_t MAX_APPLICATION_DATA_SIZE = 223;
 
 // Authentication message bodies follow architecture.md §5.1.1, §5.1.2, and §5.1.3.
 struct AuthA {
@@ -61,6 +64,19 @@ struct Modi {
     IdentityRecord identity;
 };
 
+// PING has no body; PONG identifies its PING. See architecture.md §5.5.
+struct Pong {
+    std::uint16_t pingPacketId;
+};
+
+// DATA and DATAI share this body. See architecture.md §5.6.1.
+// After reading, data points into the input buffer and remains valid only while it does.
+struct Data {
+    bool acknowledgementRequested;
+    const std::uint8_t* data;
+    std::size_t size;
+};
+
 // These functions handle bodies only. They do not check the header or signatures.
 // Null or short buffers return false without changing the output.
 bool writeAuthA(const AuthA& message, std::uint8_t* buffer, std::size_t size);
@@ -79,5 +95,12 @@ bool writeHack(const Hack& message, std::uint8_t* buffer, std::size_t size);
 bool readHack(const std::uint8_t* buffer, std::size_t size, Hack& message);
 bool writeModi(const Modi& message, std::uint8_t* buffer, std::size_t size);
 bool readModi(const std::uint8_t* buffer, std::size_t size, Modi& message);
+bool writePong(const Pong& message, std::uint8_t* buffer, std::size_t size);
+bool readPong(const std::uint8_t* buffer, std::size_t size, Pong& message);
+
+// DATA bodies include one flags byte. A null data pointer is allowed for an empty payload.
+// readData requires the exact body size and rejects reserved flag bits.
+bool writeData(const Data& message, std::uint8_t* buffer, std::size_t size);
+bool readData(const std::uint8_t* buffer, std::size_t size, Data& message);
 
 } // namespace lmcp

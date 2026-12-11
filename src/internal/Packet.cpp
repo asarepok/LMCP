@@ -73,6 +73,7 @@ PacketFormatResult checkPacketFormat(const std::uint8_t* buffer, std::size_t siz
                                     std::uint16_t networkId, PacketHeader& header) {
     PacketHeader parsed{};
     if (!readHeader(buffer, size, parsed)) return PacketFormatResult::IncompleteHeader;
+    if (size > MAX_PACKET_SIZE) return PacketFormatResult::InvalidSize;
 
     const MessageType type = static_cast<MessageType>(parsed.messageType);
     bool knownType = false;

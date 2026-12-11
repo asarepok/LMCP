@@ -104,6 +104,8 @@ void test_application_data_size_and_address() {
                          lmcp::PacketFormatResult::Ok);
         TEST_ASSERT_TRUE(lmcp::checkPacketFormat(bytes.data(), 255, 0x1234, decoded) ==
                          lmcp::PacketFormatResult::Ok);
+        TEST_ASSERT_TRUE(lmcp::checkPacketFormat(bytes.data(), 256, 0x1234, decoded) ==
+                         lmcp::PacketFormatResult::InvalidSize);
         bytes[8] = 0xff;
         bytes[9] = 0xff;
         TEST_ASSERT_TRUE(lmcp::checkPacketFormat(bytes.data(), 32, 0x1234, decoded) ==
@@ -337,6 +339,89 @@ void test_acknowledgement_bodies_reject_missing_and_short_buffers() {
     TEST_ASSERT_EQUAL_HEX16(0xabcd, hack.originalPacketId);
 }
 
+void test_pong_body() {
+    const std::uint8_t expected[] = {0xab, 0xcd};
+    std::array<std::uint8_t, 3> bytes{{0x7e, 0x7e, 0x7e}};
+    lmcp::Pong pong{0xabcd};
+    TEST_ASSERT_TRUE(lmcp::writePong(pong, bytes.data(), 2));
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(expected, bytes.data(), 2);
+    TEST_ASSERT_EQUAL_HEX8(0x7e, bytes[2]);
+    lmcp::Pong decoded{};
+    TEST_ASSERT_TRUE(lmcp::readPong(expected, sizeof(expected), decoded));
+    TEST_ASSERT_EQUAL_HEX16(0xabcd, decoded.pingPacketId);
+    bytes.fill(0x7e);
+    TEST_ASSERT_FALSE(lmcp::writePong(pong, nullptr, 2));
+    TEST_ASSERT_FALSE(lmcp::writePong(pong, bytes.data(), 1));
+    TEST_ASSERT_EACH_EQUAL_HEX8(0x7e, bytes.data(), bytes.size());
+    TEST_ASSERT_FALSE(lmcp::readPong(nullptr, 2, decoded));
+    TEST_ASSERT_FALSE(lmcp::readPong(bytes.data(), 1, decoded));
+    TEST_ASSERT_EQUAL_HEX16(0xabcd, decoded.pingPacketId);
+    TEST_ASSERT_EQUAL_UINT(0, lmcp::PING_BODY_SIZE);
+}
+
+void test_data_bodies() {
+    const std::uint8_t payload[] = {0x12, 0x34, 0x56};
+    const std::uint8_t expected[] = {1, 0x12, 0x34, 0x56};
+    lmcp::Data data{true, payload, sizeof(payload)};
+    std::array<std::uint8_t, 225> bytes{};
+    bytes.fill(0x7e);
+    TEST_ASSERT_TRUE(lmcp::writeData(data, bytes.data(), 4));
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(expected, bytes.data(), sizeof(expected));
+    TEST_ASSERT_EQUAL_HEX8(0x7e, bytes[4]);
+    lmcp::Data decoded{};
+    TEST_ASSERT_TRUE(lmcp::readData(expected, sizeof(expected), decoded));
+    TEST_ASSERT_TRUE(decoded.acknowledgementRequested);
+    TEST_ASSERT_EQUAL_UINT(sizeof(payload), decoded.size);
+    TEST_ASSERT_EQUAL_PTR(expected + 1, decoded.data);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(payload, decoded.data, decoded.size);
+    data.acknowledgementRequested = false;
+    TEST_ASSERT_TRUE(lmcp::writeData(data, bytes.data(), 4));
+    TEST_ASSERT_EQUAL_HEX8(0, bytes[0]);
+    TEST_ASSERT_TRUE(lmcp::readData(bytes.data(), 4, decoded));
+    TEST_ASSERT_FALSE(decoded.acknowledgementRequested);
+    lmcp::Data empty{false, nullptr, 0};
+    TEST_ASSERT_TRUE(lmcp::writeData(empty, bytes.data(), 1));
+    TEST_ASSERT_TRUE(lmcp::readData(bytes.data(), 1, decoded));
+    TEST_ASSERT_EQUAL_UINT(0, decoded.size);
+
+    std::array<std::uint8_t, lmcp::MAX_APPLICATION_DATA_SIZE> maxPayload{};
+    maxPayload.fill(0xa5);
+    lmcp::Data maximum{false, maxPayload.data(), maxPayload.size()};
+    TEST_ASSERT_TRUE(lmcp::writeData(maximum, bytes.data(), 224));
+    TEST_ASSERT_TRUE(lmcp::readData(bytes.data(), 224, decoded));
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(maxPayload.data(), decoded.data, maxPayload.size());
+    TEST_ASSERT_EQUAL_UINT(maxPayload.size(), decoded.size);
+    bytes[0] = 0x10; bytes[1] = 0x20; bytes[2] = 0x30;
+    lmcp::Data overlap{true, bytes.data(), 3};
+    TEST_ASSERT_TRUE(lmcp::writeData(overlap, bytes.data(), 4));
+    const std::uint8_t overlapExpected[] = {1, 0x10, 0x20, 0x30};
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(overlapExpected, bytes.data(), sizeof(overlapExpected));
+}
+
+void test_data_body_rejects_invalid_input() {
+    std::array<std::uint8_t, 225> bytes;
+    bytes.fill(0x7e);
+    const std::uint8_t payload[] = {0x12, 0x34};
+    const lmcp::Data data{true, payload, 2};
+    const lmcp::Data missing{false, nullptr, 1};
+    const lmcp::Data tooLarge{false, payload, 224};
+    TEST_ASSERT_FALSE(lmcp::writeData(data, nullptr, 3));
+    TEST_ASSERT_FALSE(lmcp::writeData(data, bytes.data(), 2));
+    TEST_ASSERT_FALSE(lmcp::writeData(missing, bytes.data(), bytes.size()));
+    TEST_ASSERT_FALSE(lmcp::writeData(tooLarge, bytes.data(), bytes.size()));
+    TEST_ASSERT_EACH_EQUAL_HEX8(0x7e, bytes.data(), bytes.size());
+    lmcp::Data decoded{true, payload, 2};
+    TEST_ASSERT_FALSE(lmcp::readData(nullptr, 1, decoded));
+    TEST_ASSERT_FALSE(lmcp::readData(bytes.data(), 0, decoded));
+    bytes[0] = 0;
+    TEST_ASSERT_FALSE(lmcp::readData(bytes.data(), bytes.size(), decoded));
+    bytes[0] = 0x7e;
+    TEST_ASSERT_FALSE(lmcp::readData(bytes.data(), 1, decoded));
+    TEST_ASSERT_TRUE(decoded.acknowledgementRequested);
+    TEST_ASSERT_EQUAL_PTR(payload, decoded.data);
+    TEST_ASSERT_EQUAL_UINT(2, decoded.size);
+}
+
 } // namespace
 
 void setUp() {}
@@ -360,5 +445,8 @@ int main() {
     RUN_TEST(test_routing_bodies_reject_missing_and_short_buffers);
     RUN_TEST(test_acknowledgement_message_bodies);
     RUN_TEST(test_acknowledgement_bodies_reject_missing_and_short_buffers);
+    RUN_TEST(test_pong_body);
+    RUN_TEST(test_data_bodies);
+    RUN_TEST(test_data_body_rejects_invalid_input);
     return UNITY_END();
 }
