@@ -1,5 +1,5 @@
 #include "internal/Packet.h"
-#include "internal/AuthMessages.h"
+#include "internal/Messages.h"
 #include "unity.h"
 
 #include <array>
@@ -249,6 +249,52 @@ void test_authentication_bodies_reject_short_and_null_buffers() {
     TEST_ASSERT_EQUAL_HEX8(0xab, finish.signature[0]);
 }
 
+void test_routing_message_bodies() {
+    const std::uint8_t requestBytes[] = {0x12, 0x34, 0x89, 0xab, 0xcd, 0xef, 0x05};
+    const std::uint8_t replyBytes[] = {0xfe, 0xdc, 0xba, 0x98, 0x07};
+    const lmcp::Rreq request{0x1234, 0x89abcdef, 5};
+    const lmcp::Rrep reply{0xfedcba98, 7};
+    std::array<std::uint8_t, 8> output;
+    output.fill(0x7e);
+    TEST_ASSERT_TRUE(lmcp::writeRreq(request, output.data(), 7));
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(requestBytes, output.data(), 7);
+    TEST_ASSERT_EQUAL_HEX8(0x7e, output[7]);
+    lmcp::Rreq decodedRequest{};
+    TEST_ASSERT_TRUE(lmcp::readRreq(requestBytes, sizeof(requestBytes), decodedRequest));
+    TEST_ASSERT_EQUAL_HEX16(0x1234, decodedRequest.destinationId);
+    TEST_ASSERT_EQUAL_HEX32(0x89abcdef, decodedRequest.requesterSequenceNumber);
+    TEST_ASSERT_EQUAL_HEX8(5, decodedRequest.hopCount);
+    output.fill(0x7e);
+    TEST_ASSERT_TRUE(lmcp::writeRrep(reply, output.data(), 5));
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(replyBytes, output.data(), 5);
+    TEST_ASSERT_EQUAL_HEX8(0x7e, output[5]);
+    lmcp::Rrep decodedReply{};
+    TEST_ASSERT_TRUE(lmcp::readRrep(replyBytes, sizeof(replyBytes), decodedReply));
+    TEST_ASSERT_EQUAL_HEX32(0xfedcba98, decodedReply.destinationSequenceNumber);
+    TEST_ASSERT_EQUAL_HEX8(7, decodedReply.hopCount);
+}
+
+void test_routing_bodies_reject_missing_and_short_buffers() {
+    std::array<std::uint8_t, 7> output;
+    output.fill(0x7e);
+    lmcp::Rreq request{0x1234, 0x89abcdef, 5};
+    lmcp::Rrep reply{0xfedcba98, 7};
+    TEST_ASSERT_FALSE(lmcp::writeRreq(request, nullptr, 7));
+    TEST_ASSERT_FALSE(lmcp::writeRreq(request, output.data(), 6));
+    TEST_ASSERT_FALSE(lmcp::writeRrep(reply, nullptr, 5));
+    TEST_ASSERT_FALSE(lmcp::writeRrep(reply, output.data(), 4));
+    TEST_ASSERT_EACH_EQUAL_HEX8(0x7e, output.data(), output.size());
+    TEST_ASSERT_FALSE(lmcp::readRreq(nullptr, 7, request));
+    TEST_ASSERT_FALSE(lmcp::readRreq(output.data(), 6, request));
+    TEST_ASSERT_FALSE(lmcp::readRrep(nullptr, 5, reply));
+    TEST_ASSERT_FALSE(lmcp::readRrep(output.data(), 4, reply));
+    TEST_ASSERT_EQUAL_HEX16(0x1234, request.destinationId);
+    TEST_ASSERT_EQUAL_HEX32(0x89abcdef, request.requesterSequenceNumber);
+    TEST_ASSERT_EQUAL_HEX8(5, request.hopCount);
+    TEST_ASSERT_EQUAL_HEX32(0xfedcba98, reply.destinationSequenceNumber);
+    TEST_ASSERT_EQUAL_HEX8(7, reply.hopCount);
+}
+
 } // namespace
 
 void setUp() {}
@@ -268,5 +314,7 @@ int main() {
     RUN_TEST(test_broadcast_messages_require_broadcast_addresses);
     RUN_TEST(test_authentication_message_bodies);
     RUN_TEST(test_authentication_bodies_reject_short_and_null_buffers);
+    RUN_TEST(test_routing_message_bodies);
+    RUN_TEST(test_routing_bodies_reject_missing_and_short_buffers);
     return UNITY_END();
 }
