@@ -21,12 +21,17 @@ public:
     bool respond(std::uint16_t peerId, const AuthA& request, AuthRep& reply);
     bool finish(std::uint16_t peerId, const AuthRep& reply, AuthO& message);
     bool receiveFinish(std::uint16_t peerId, const AuthO& message);
+    // Build the protected ACK for the verified AUTHO, then activate the responder's session.
+    // authoPacketId must be taken from the AUTHO passed to receiveFinish().
+    bool confirmResponder(Session& session, const PacketHeader& ackHeader, std::uint16_t authoPacketId,
+                          std::uint8_t* packet, std::size_t capacity, std::size_t& packetSize);
+    // Check the protected ACK for the sent AUTHO before activating the initiator's session.
+    bool confirmInitiator(Session& session, std::uint16_t authoPacketId,
+                          const std::uint8_t* packet, std::size_t packetSize);
     void cancel();
 
     // Candidate keys are not an active session. Confirmation is handled separately.
     const SessionKeys& candidateKeys() const;
-    // Transfer once only after the caller has completed the required confirmation.
-    bool takeCandidate(SessionKeys& destination);
 
 private:
     enum class Phase : std::uint8_t { Idle, WaitingReply, WaitingFinish, Candidate };
@@ -37,6 +42,7 @@ private:
     const RandomSource& random_;
     IdentityStore& identities_;
     Phase phase_;
+    bool isInitiator_;
     std::uint16_t peerId_;
     IdentityRecord peerIdentity_;
     std::uint8_t initiatorChallenge_[AUTH_CHALLENGE_SIZE];

@@ -418,6 +418,17 @@ bool Session::activate(SessionKeys& candidate, bool isInitiator) {
     return true;
 }
 
+bool Session::activateAfterFirstSend(SessionKeys& candidate) {
+    if (!activate(candidate, false)) return false;
+    std::uint32_t usedCounter;
+    return sendCounter_.take(usedCounter);
+}
+
+bool Session::activateAfterFirstReceive(SessionKeys& candidate, std::uint32_t counter) {
+    if (!activate(candidate, true)) return false;
+    return received_.recordAuthenticated(counter) == ReceivedCounter::New;
+}
+
 void Session::clear() {
     keys_.clear();
     received_.clear();

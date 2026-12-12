@@ -177,6 +177,9 @@ public:
                                   std::size_t& bodySize, std::uint32_t& counter);
 
 private:
+    friend class AuthenticationAttempt;
+    bool activateAfterFirstSend(SessionKeys& candidate);
+    bool activateAfterFirstReceive(SessionKeys& candidate, std::uint32_t counter);
     SessionKeys keys_;
     CounterWindow received_;
     SendCounter sendCounter_;

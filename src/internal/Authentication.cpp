@@ -30,7 +30,7 @@ AuthenticationAttempt::AuthenticationAttempt(const IdentityRecord& identity,
     const std::uint8_t (&rootKey)[SIGNING_PUBLIC_KEY_SIZE], const RandomSource& random,
     IdentityStore& identities)
     : provisionedIdentity_(identity), identity_(identity), signingKey_(signingKey), rootKey_(rootKey), random_(random),
-      identities_(identities), phase_(Phase::Idle), peerId_(0), peerIdentity_{},
+      identities_(identities), phase_(Phase::Idle), isInitiator_(false), peerId_(0), peerIdentity_{},
       initiatorChallenge_{}, responderChallenge_{} {}
 
 AuthenticationAttempt::~AuthenticationAttempt() { cancel(); }
@@ -42,28 +42,18 @@ void AuthenticationAttempt::cancel() {
     crypto_wipe(responderChallenge_, sizeof(responderChallenge_));
     peerIdentity_ = {};
     peerId_ = 0;
+    isInitiator_ = false;
     phase_ = Phase::Idle;
 }
 
 const SessionKeys& AuthenticationAttempt::candidateKeys() const { return candidate_; }
-
-bool AuthenticationAttempt::takeCandidate(SessionKeys& destination) {
-    if (phase_ != Phase::Candidate || !candidate_.isReady()) return false;
-    const KnownIdentity* known = identities_.find(peerId_);
-    if (known == nullptr || peerIdentity_.recordVersion < known->recordVersion) {
-        cancel();
-        return false;
-    }
-    if (!candidate_.moveTo(destination)) return false;
-    cancel();
-    return true;
-}
 
 bool AuthenticationAttempt::start(std::uint16_t peerId, AuthA& message) {
     if (phase_ != Phase::Idle || peerId == provisionedIdentity_.nodeId) return false;
     identity_ = provisionedIdentity_;
     if (!createChallenge(random_, initiatorChallenge_)) return false;
     peerId_ = peerId;
+    isInitiator_ = true;
     AuthA result{};
     result.identity = identity_;
     std::memcpy(result.challenge, initiatorChallenge_, AUTH_CHALLENGE_SIZE);
@@ -133,6 +123,53 @@ bool AuthenticationAttempt::receiveFinish(std::uint16_t peerId, const AuthO& mes
                            identity_.networkId, peerId, identity_.nodeId)) { cancel(); return false; }
     temporary_.clear();
     phase_ = Phase::Candidate;
+    return true;
+}
+
+bool AuthenticationAttempt::confirmResponder(Session& session, const PacketHeader& ackHeader,
+                                               std::uint16_t authoPacketId, std::uint8_t* packet,
+                                               std::size_t capacity, std::size_t& packetSize) {
+    constexpr std::size_t ackSize = HEADER_SIZE + ACK_BODY_SIZE + ENCRYPTION_COUNTER_SIZE + AUTHENTICATION_TAG_SIZE;
+    if (phase_ != Phase::Candidate || isInitiator_ || !candidate_.isReady() || packet == nullptr ||
+        capacity < ackSize || ackHeader.version != PROTOCOL_VERSION ||
+        ackHeader.messageType != static_cast<std::uint8_t>(MessageType::ACK) ||
+        ackHeader.networkId != identity_.networkId || ackHeader.sourceId != identity_.nodeId ||
+        ackHeader.destinationId != peerId_) return false;
+    const KnownIdentity* known = identities_.find(peerId_);
+    if (known == nullptr || peerIdentity_.recordVersion < known->recordVersion) { cancel(); return false; }
+    std::uint8_t encoded[ackSize]{};
+    std::uint8_t body[ACK_BODY_SIZE];
+    const Ack ack{authoPacketId};
+    std::size_t encodedSize = 0;
+    if (!writeHeader(ackHeader, encoded, sizeof(encoded)) || !writeAck(ack, body, sizeof(body)) ||
+        !encryptPacket(candidate_.responderToInitiatorKey(), candidate_.sessionValue(), 0,
+                       body, sizeof(body), encoded, sizeof(encoded), encodedSize)) return false;
+    if (!session.activateAfterFirstSend(candidate_)) return false;
+    std::memcpy(packet, encoded, encodedSize);
+    packetSize = encodedSize;
+    cancel();
+    return true;
+}
+
+bool AuthenticationAttempt::confirmInitiator(Session& session, std::uint16_t authoPacketId,
+                                               const std::uint8_t* packet, std::size_t packetSize) {
+    if (phase_ != Phase::Candidate || !isInitiator_ || !candidate_.isReady()) return false;
+    const KnownIdentity* known = identities_.find(peerId_);
+    if (known == nullptr || peerIdentity_.recordVersion < known->recordVersion) { cancel(); return false; }
+    PacketHeader header{};
+    if (checkPacketFormat(packet, packetSize, identity_.networkId, header) != PacketFormatResult::Ok ||
+        header.messageType != static_cast<std::uint8_t>(MessageType::ACK) ||
+        header.sourceId != peerId_ || header.destinationId != identity_.nodeId ||
+        header.nextHopId != identity_.nodeId) return false;
+    std::uint8_t body[ACK_BODY_SIZE]{};
+    std::size_t bodySize = 0;
+    std::uint32_t counter = 0;
+    if (!decryptPacket(candidate_.responderToInitiatorKey(), candidate_.sessionValue(), packet, packetSize,
+                       body, sizeof(body), bodySize, counter) || bodySize != ACK_BODY_SIZE) return false;
+    Ack ack{};
+    if (!readAck(body, bodySize, ack) || ack.originalPacketId != authoPacketId) return false;
+    if (!session.activateAfterFirstReceive(candidate_, counter)) return false;
+    cancel();
     return true;
 }
 
