@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Check that integration scenarios reach one live capture and are decoded."""
+
+import argparse
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "wireshark"))
+from wireshark_test_helpers import check_lua_errors, lua_arguments
+
+ROOT = Path(__file__).resolve().parents[2]
+INTEGRATION = ROOT / "tests/integration"
+
+
+def complete_packets(path):
+    if not path.exists():
+        return 0
+    data = path.read_bytes()
+    offset = 0
+    count = 0
+    while offset + 12 <= len(data):
+        kind, length = struct.unpack_from("<II", data, offset)
+        if length < 12 or offset + length > len(data):
+            break
+        if kind == 6:
+            count += 1
+        offset += length
+    return count
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--fixture", default=str(ROOT / "build/lmcp_packet_fixture"))
+    parser.add_argument("--tshark", default=shutil.which("tshark") or "/Applications/Wireshark.app/Contents/MacOS/tshark")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="lmcp-live-") as directory:
+        capture = Path(directory) / "live.pcapng"
+        socket = Path(directory) / "capture.sock"
+        env = os.environ.copy()
+        env["LMCP_CAPTURE_SOCKET"] = str(socket)
+        process = subprocess.Popen([sys.executable, str(INTEGRATION / "wireshark/lmcp_extcap.py"), "--capture",
+                                    "--extcap-interface", "lmcp-ns3", "--fifo", str(capture)], env=env)
+        try:
+            deadline = time.monotonic() + 10
+            while not socket.exists():
+                if process.poll() is not None or time.monotonic() > deadline:
+                    raise RuntimeError("Capture source did not start")
+                time.sleep(0.05)
+            for name in ("rreq", "data"):
+                subprocess.run([sys.executable, str(INTEGRATION / "run_scenario.py"), "--packet", name,
+                                "--fixture", args.fixture], env=env, check=True)
+            deadline = time.monotonic() + 10
+            while complete_packets(capture) < 8:
+                if process.poll() is not None or time.monotonic() > deadline:
+                    raise RuntimeError("Capture did not receive all packet events")
+                time.sleep(0.05)
+        finally:
+            process.terminate()
+            process.wait(timeout=10)
+        command = [args.tshark, "-n", "-r", str(capture)] + lua_arguments(
+                   args.tshark, [INTEGRATION / "wireshark/lmcp.lua"]) + [
+                   "-T", "fields", "-E", "separator=|", "-e", "_ws.col.Protocol",
+                   "-e", "lmcp.type", "-e", "lmcp.source", "-e", "lmcp.current_sender",
+                   "-e", "lmcp.hop_limit", "-e", "lmcp.hop_count", "-e", "lmcp.encrypted_body",
+                   "-e", "lmcp.encryption_counter", "-e", "lmcp.tag", "-e", "_ws.col.Source",
+                   "-e", "_ws.col.Destination", "-e", "frame.comment"]
+        result = subprocess.run(command, text=True, capture_output=True, check=True)
+        check_lua_errors(result)
+        rows = [line.split("|", 11) for line in result.stdout.splitlines()]
+        assert len(rows) == 8, rows
+        assert all(row[0] == "LMCP" and row[2] == "0x0001" for row in rows), rows
+        assert [row[1] for row in rows] == ["0x06"] * 4 + ["0x01"] * 4, rows
+        assert [row[3] for row in rows] == ["0x0001", "0x0001", "0x0002", "0x0002"] * 2, rows
+        assert [row[4] for row in rows] == ["3", "3", "2", "2"] * 2, rows
+        assert [row[5] for row in rows[:4]] == ["0", "0", "1", "1"], rows
+        assert rows[4][6] and rows[4][8] and all(row[6:9] == rows[4][6:9] for row in rows[4:]), rows
+        assert [row[9] for row in rows] == ["Node A", "Node A", "Node B", "Node B"] * 2, rows
+        assert [row[10] for row in rows] == ["Broadcast", "Node B", "Broadcast", "Node C"] * 2, rows
+        assert all(row[11].startswith("LMCP-SIM") for row in rows), rows
+        print("PASS: RREQ and encrypted DATA reached one live capture through the simulated radios")
+
+
+if __name__ == "__main__":
+    main()

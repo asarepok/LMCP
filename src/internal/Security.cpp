@@ -402,7 +402,9 @@ IdentityResult IdentityStore::accept(const IdentityRecord& record, const std::ui
 }
 
 Session::Session(std::uint8_t* receivedStorage, std::size_t receivedStorageSize)
-    : received_(receivedStorage, receivedStorageSize), sendCounter_(), isInitiator_(false) {}
+    : received_(receivedStorage, receivedStorageSize), sendCounter_(), isInitiator_(false),
+      authenticationFinish_{}, authenticationPeerId_(0), authenticationPacketId_(0),
+      hasAuthenticationFinish_(false) {}
 
 bool Session::activate(SessionKeys& candidate, bool isInitiator) {
     if (!candidate.isReady() || !received_.isAvailable()) return false;
@@ -415,6 +417,10 @@ bool Session::activate(SessionKeys& candidate, bool isInitiator) {
     received_.clear();
     sendCounter_.resetForNewSession();
     isInitiator_ = isInitiator;
+    crypto_wipe(authenticationFinish_, sizeof(authenticationFinish_));
+    authenticationPeerId_ = 0;
+    authenticationPacketId_ = 0;
+    hasAuthenticationFinish_ = false;
     return true;
 }
 
@@ -434,6 +440,10 @@ void Session::clear() {
     received_.clear();
     sendCounter_.resetForNewSession();
     isInitiator_ = false;
+    crypto_wipe(authenticationFinish_, sizeof(authenticationFinish_));
+    authenticationPeerId_ = 0;
+    authenticationPacketId_ = 0;
+    hasAuthenticationFinish_ = false;
 }
 
 bool Session::isActive() const { return keys_.isReady(); }
@@ -453,6 +463,24 @@ ProtectedPacketResult Session::decrypt(const std::uint8_t* packet, std::size_t p
     if (!isActive()) return ProtectedPacketResult::Unavailable;
     const auto& key = isInitiator_ ? keys_.responderToInitiatorKey() : keys_.initiatorToResponderKey();
     return decryptTrackedPacket(key, keys_.sessionValue(), received_, packet, packetSize, body, capacity, bodySize, counter);
+}
+
+bool Session::rememberAuthenticationFinish(std::uint16_t peerId, std::uint16_t packetId,
+                                            const std::uint8_t* autho, std::size_t authoSize) {
+    if (!isActive() || autho == nullptr || authoSize != sizeof(authenticationFinish_)) return false;
+    std::memcpy(authenticationFinish_, autho, sizeof(authenticationFinish_));
+    authenticationPeerId_ = peerId;
+    authenticationPacketId_ = packetId;
+    hasAuthenticationFinish_ = true;
+    return true;
+}
+
+bool Session::matchesAuthenticationFinish(std::uint16_t peerId, std::uint16_t packetId,
+                                           const std::uint8_t* autho, std::size_t authoSize) const {
+    return isActive() && hasAuthenticationFinish_ && autho != nullptr &&
+           authoSize == sizeof(authenticationFinish_) && authenticationPeerId_ == peerId &&
+           authenticationPacketId_ == packetId &&
+           std::memcmp(authenticationFinish_, autho, sizeof(authenticationFinish_)) == 0;
 }
 
 } // namespace lmcp

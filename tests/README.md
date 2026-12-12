@@ -1,0 +1,93 @@
+# LMCP tests
+
+Run the commands in this file from the LMCP project directory.
+
+## What is here
+
+- `packet_test.cpp` tests packet formats and message bodies.
+- `identity_test.cpp` tests identity records and the identity directory.
+- `security_test.cpp` tests key exchange, signatures, encryption, and counters.
+- `integration/authentication_test.cpp` tests the full peer-authentication exchange and session retry flow.
+- `integration/ns3/` contains the simulated radio network used by the integration test.
+- `integration/fixtures/` creates packets using the LMCP library.
+- `integration/wireshark/` contains the capture source, Lua plugin, and plugin test.
+- `integration/run_scenario.py` runs one named packet scenario through the simulated radios.
+- `integration/test_integration.py` runs scenarios through one live capture and checks the complete path.
+
+## Computer tests
+
+The tests need CMake, a C++17 compiler, Unity, and Mbed TLS. If Unity or Mbed TLS is missing, download it once:
+
+```sh
+git clone --branch v2.7.0 --depth 1 https://github.com/ThrowTheSwitch/Unity.git .deps/unity
+git clone --branch mbedtls-3.6.8 --depth 1 --recurse-submodules https://github.com/Mbed-TLS/mbedtls.git .deps/mbedtls
+```
+
+Build and run the computer tests:
+
+```sh
+cmake -S . -B build -DBUILD_TESTING=ON
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+The authentication exchange integration test can also be run directly:
+
+```sh
+./build/authentication_integration_test
+```
+
+## Live simulation in Wireshark
+
+The simulation needs ns-3 with its LoRa module installed in `.deps/ns-3`, plus Wireshark. It runs three radios: A sends, B receives and forwards, and C receives. A cannot reach C directly.
+
+First, build the packet generator and connect the capture source and Lua plugin to Wireshark:
+
+```sh
+cmake -S . -B build -DBUILD_TESTING=ON
+cmake --build build --target lmcp_packet_fixture
+
+mkdir -p ~/.local/lib/wireshark/extcap ~/.local/lib/wireshark/plugins
+chmod +x "$PWD/tests/integration/wireshark/lmcp_extcap.py"
+ln -sfn "$PWD/tests/integration/wireshark/lmcp_extcap.py" ~/.local/lib/wireshark/extcap/lmcp-ns3
+ln -sfn "$PWD/tests/integration/wireshark/lmcp.lua" ~/.local/lib/wireshark/plugins/lmcp.lua
+```
+
+If you installed the previous separate columns plugin, remove its old link:
+
+```sh
+rm -f ~/.local/lib/wireshark/plugins/lmcp_sim_columns.lua
+```
+
+Restart Wireshark once and start a capture on **LMCP ns-3 simulation**. Keep that capture open and run either test:
+
+```sh
+python3 tests/integration/run_scenario.py --packet rreq
+python3 tests/integration/run_scenario.py --packet data
+```
+
+You can run either command again while the same capture is open. Select a packet and expand **LoRa Mesh Communication Protocol** to see its fields. Filter with `lmcp`, `lmcp.type == 0x06`, or `lmcp.source == 0x0001`.
+
+## Live authentication demonstration
+
+This is a visual demonstration of the complete library authentication flow. It uses the same scenario runner and Unix-socket capture source:
+
+```sh
+cmake --build build --target lmcp_authentication_fixture
+python3 tests/integration/run_scenario.py authentication
+```
+
+With the **LMCP ns-3 simulation** capture open, this displays `AUTHA`, `AUTHREP`, `AUTHO`, and the protected `ACK` travelling through the shown relay path. It is for viewing the flow, not for testing radio behaviour.
+
+The Source and Destination columns show the simulated radio event. The LMCP fields show the packet's own IDs. The `DATA` body is encrypted with fixed test keys; the plugin does not decrypt it or verify its tag. These tests use the LMCP library to create packets, but the simulated relay's forwarding is test code. LMCP routing and a full authentication exchange over the simulated network are still to come.
+
+## Check the Wireshark tools
+
+With the packet generator built, run:
+
+```sh
+python3 tests/integration/wireshark/test_dissector.py
+python3 tests/integration/test_integration.py
+```
+
+The first command checks the Lua plugin with sample packets. The second starts a temporary capture and runs both simulated packets through it. Both require TShark and accept `--tshark /path/to/tshark` if it is installed elsewhere. The live test uses a local socket and writes four capture files under `.deps/ns-3`.

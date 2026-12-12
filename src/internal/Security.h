@@ -60,6 +60,8 @@ private:
 
 constexpr std::size_t SESSION_KEY_SIZE = 16;
 constexpr std::size_t SESSION_VALUE_SIZE = 8;
+// AUTHO contains a temporary X25519 public key and a 64-byte signature.
+constexpr std::size_t AUTHO_RETRY_SIZE = 96;
 
 // Keys and value derived for a session. See architecture.md §4.3.1.
 class SessionKeys {
@@ -176,6 +178,13 @@ public:
                                   std::uint8_t* body, std::size_t capacity,
                                   std::size_t& bodySize, std::uint32_t& counter);
 
+    // Keep the completed AUTHO receipt with this active session so a repeated
+    // AUTHO can receive another ACK. See architecture.md §4.3.1.
+    bool rememberAuthenticationFinish(std::uint16_t peerId, std::uint16_t packetId,
+                                      const std::uint8_t* autho, std::size_t authoSize);
+    bool matchesAuthenticationFinish(std::uint16_t peerId, std::uint16_t packetId,
+                                     const std::uint8_t* autho, std::size_t authoSize) const;
+
 private:
     friend class AuthenticationAttempt;
     bool activateAfterFirstSend(SessionKeys& candidate);
@@ -184,6 +193,10 @@ private:
     CounterWindow received_;
     SendCounter sendCounter_;
     bool isInitiator_;
+    std::uint8_t authenticationFinish_[AUTHO_RETRY_SIZE];
+    std::uint16_t authenticationPeerId_;
+    std::uint16_t authenticationPacketId_;
+    bool hasAuthenticationFinish_;
 };
 
 // The fields of a node's identity record. See architecture.md §4.1.1.

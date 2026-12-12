@@ -31,19 +31,25 @@ AuthenticationAttempt::AuthenticationAttempt(const IdentityRecord& identity,
     IdentityStore& identities)
     : provisionedIdentity_(identity), identity_(identity), signingKey_(signingKey), rootKey_(rootKey), random_(random),
       identities_(identities), phase_(Phase::Idle), isInitiator_(false), peerId_(0), peerIdentity_{},
-      initiatorChallenge_{}, responderChallenge_{} {}
+      initiatorChallenge_{}, responderChallenge_{}, pendingAutho_{}, hasPendingAutho_(false) {}
 
 AuthenticationAttempt::~AuthenticationAttempt() { cancel(); }
 
-void AuthenticationAttempt::cancel() {
+void AuthenticationAttempt::clearAttempt() {
     temporary_.clear();
     candidate_.clear();
+    pendingAutho_ = {};
+    hasPendingAutho_ = false;
     crypto_wipe(initiatorChallenge_, sizeof(initiatorChallenge_));
     crypto_wipe(responderChallenge_, sizeof(responderChallenge_));
     peerIdentity_ = {};
     peerId_ = 0;
     isInitiator_ = false;
     phase_ = Phase::Idle;
+}
+
+void AuthenticationAttempt::cancel() {
+    clearAttempt();
 }
 
 const SessionKeys& AuthenticationAttempt::candidateKeys() const { return candidate_; }
@@ -63,9 +69,19 @@ bool AuthenticationAttempt::start(std::uint16_t peerId, AuthA& message) {
 }
 
 bool AuthenticationAttempt::respond(std::uint16_t peerId, const AuthA& request, AuthRep& reply) {
-    if (phase_ != Phase::Idle || peerId == provisionedIdentity_.nodeId) return false;
+    if (peerId == provisionedIdentity_.nodeId) return false;
+    bool verified = false;
+    if (phase_ != Phase::Idle) {
+        // During simultaneous starts, only the lower ID yields. See architecture.md §4.2.
+        if (phase_ != Phase::WaitingReply || !isInitiator_ || peerId != peerId_ ||
+            identity_.nodeId > peerId || identity_.nodeId != provisionedIdentity_.nodeId ||
+            identity_.networkId != provisionedIdentity_.networkId) return false;
+        if (identities_.accept(request.identity, rootKey_, identity_.networkId, peerId) != IdentityResult::Accepted) return false;
+        verified = true;
+        clearAttempt();
+    }
     identity_ = provisionedIdentity_;
-    if (identities_.accept(request.identity, rootKey_, identity_.networkId, peerId) != IdentityResult::Accepted) return false;
+    if (!verified && identities_.accept(request.identity, rootKey_, identity_.networkId, peerId) != IdentityResult::Accepted) return false;
     if (!createChallenge(random_, responderChallenge_) || !temporary_.generate(random_)) {
         cancel();
         return false;
@@ -105,6 +121,8 @@ bool AuthenticationAttempt::finish(std::uint16_t peerId, const AuthRep& reply, A
     temporary_.clear();
     phase_ = Phase::Candidate;
     message = result;
+    pendingAutho_ = result;
+    hasPendingAutho_ = true;
     return true;
 }
 
@@ -123,6 +141,8 @@ bool AuthenticationAttempt::receiveFinish(std::uint16_t peerId, const AuthO& mes
                            identity_.networkId, peerId, identity_.nodeId)) { cancel(); return false; }
     temporary_.clear();
     phase_ = Phase::Candidate;
+    pendingAutho_ = message;
+    hasPendingAutho_ = true;
     return true;
 }
 
@@ -144,10 +164,40 @@ bool AuthenticationAttempt::confirmResponder(Session& session, const PacketHeade
     if (!writeHeader(ackHeader, encoded, sizeof(encoded)) || !writeAck(ack, body, sizeof(body)) ||
         !encryptPacket(candidate_.responderToInitiatorKey(), candidate_.sessionValue(), 0,
                        body, sizeof(body), encoded, sizeof(encoded), encodedSize)) return false;
-    if (!session.activateAfterFirstSend(candidate_)) return false;
+    if (!hasPendingAutho_ || !session.activateAfterFirstSend(candidate_)) return false;
+    std::uint8_t authoBytes[AUTHO_RETRY_SIZE];
+    std::memcpy(authoBytes, pendingAutho_.temporaryPublicKey, X25519_KEY_SIZE);
+    std::memcpy(authoBytes + X25519_KEY_SIZE, pendingAutho_.signature, AUTH_SIGNATURE_SIZE);
+    if (!session.rememberAuthenticationFinish(peerId_, authoPacketId, authoBytes, sizeof(authoBytes))) return false;
     std::memcpy(packet, encoded, encodedSize);
     packetSize = encodedSize;
-    cancel();
+    clearAttempt();
+    return true;
+}
+
+bool AuthenticationAttempt::resendResponderConfirmation(Session& session, std::uint16_t peerId,
+                                                         std::uint16_t authoPacketId, const AuthO& message,
+                                                         const PacketHeader& ackHeader,
+                                                         std::uint8_t* packet, std::size_t capacity,
+                                                         std::size_t& packetSize) {
+    constexpr std::size_t ackSize = HEADER_SIZE + ACK_BODY_SIZE + ENCRYPTION_COUNTER_SIZE + AUTHENTICATION_TAG_SIZE;
+    if (packet == nullptr || capacity < ackSize ||
+        ackHeader.version != PROTOCOL_VERSION ||
+        ackHeader.messageType != static_cast<std::uint8_t>(MessageType::ACK) ||
+        ackHeader.networkId != identity_.networkId || ackHeader.sourceId != identity_.nodeId ||
+        ackHeader.destinationId != peerId) return false;
+    std::uint8_t authoBytes[AUTHO_RETRY_SIZE];
+    std::memcpy(authoBytes, message.temporaryPublicKey, X25519_KEY_SIZE);
+    std::memcpy(authoBytes + X25519_KEY_SIZE, message.signature, AUTH_SIGNATURE_SIZE);
+    if (!session.matchesAuthenticationFinish(peerId, authoPacketId, authoBytes, sizeof(authoBytes))) return false;
+    std::uint8_t encoded[ackSize]{};
+    std::uint8_t body[ACK_BODY_SIZE];
+    const Ack ack{authoPacketId};
+    std::size_t encodedSize = 0;
+    if (!writeHeader(ackHeader, encoded, sizeof(encoded)) || !writeAck(ack, body, sizeof(body)) ||
+        !session.encrypt(body, sizeof(body), encoded, sizeof(encoded), encodedSize)) return false;
+    std::memcpy(packet, encoded, encodedSize);
+    packetSize = encodedSize;
     return true;
 }
 
@@ -170,6 +220,12 @@ bool AuthenticationAttempt::confirmInitiator(Session& session, std::uint16_t aut
     if (!readAck(body, bodySize, ack) || ack.originalPacketId != authoPacketId) return false;
     if (!session.activateAfterFirstReceive(candidate_, counter)) return false;
     cancel();
+    return true;
+}
+
+bool AuthenticationAttempt::retryFinish(AuthO& message) const {
+    if (phase_ != Phase::Candidate || !isInitiator_ || !hasPendingAutho_) return false;
+    message = pendingAutho_;
     return true;
 }
 
