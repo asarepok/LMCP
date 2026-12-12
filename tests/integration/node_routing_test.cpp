@@ -1,0 +1,212 @@
+#include "LMCP.h"
+#include "unity.h"
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <string>
+
+namespace {
+
+struct StoredSequence {
+    std::uint32_t value;
+    unsigned writes;
+    bool fail;
+};
+
+bool saveSequence(void* context, std::uint32_t value) {
+    auto& storage = *static_cast<StoredSequence*>(context);
+    ++storage.writes;
+    if (storage.fail) return false;
+    storage.value = value;
+    return true;
+}
+
+bool saveSequenceFile(void* context, std::uint32_t value) {
+    const auto& path = *static_cast<std::string*>(context);
+    const std::string temporary = path + ".tmp";
+    {
+        std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+        if (!output.write(reinterpret_cast<const char*>(&value), sizeof(value))) return false;
+        output.flush();
+        if (!output.good()) return false;
+    }
+    return std::rename(temporary.c_str(), path.c_str()) == 0;
+}
+
+bool loadSequenceFile(const char* path, std::uint32_t& value) {
+    std::ifstream input(path, std::ios::binary);
+    if (!input.read(reinterpret_cast<char*>(&value), sizeof(value))) return false;
+    return input.peek() == std::char_traits<char>::eof();
+}
+
+void test_three_nodes_discover_route_when_packets_arrive() {
+    lmcp::RouteEntry aRoutes[3]{}, bRoutes[3]{}, cRoutes[3]{};
+    lmcp::DuplicateRecord aSeen[8]{}, bSeen[8]{}, cSeen[8]{};
+    StoredSequence aStored{0, 0, false}, bStored{0, 0, false}, cStored{4, 0, false};
+    lmcp::Node a(1, 0x1234, false, 2, aRoutes, 3, aSeen, 8, 1000, 0, saveSequence, &aStored);
+    lmcp::Node b(2, 0x1234, true, 2, bRoutes, 3, bSeen, 8, 1000, 0, saveSequence, &bStored);
+    lmcp::Node c(3, 0x1234, false, 2, cRoutes, 3, cSeen, 8, 1000, 4, saveSequence, &cStored);
+    TEST_ASSERT_TRUE(a.start(0, 0));
+    TEST_ASSERT_TRUE(b.start(0, 0));
+    TEST_ASSERT_TRUE(c.start(0, 0));
+    lmcp::OutgoingPacket request{}, fromB[2]{}, fromC[2]{}, replyFromB[2]{}, fromA[2]{}, spare[2]{};
+    std::uint8_t body[32]{};
+    TEST_ASSERT_TRUE(a.requestRoute(3, 2, 0, request));
+    TEST_ASSERT_EQUAL_UINT32(1, a.destinationSequence());
+    TEST_ASSERT_EQUAL_UINT32(1, aStored.value);
+
+    auto atB = b.receive(request.bytes, request.size, 1, false, fromB, body, sizeof(body));
+    TEST_ASSERT_TRUE(atB.check == lmcp::ProcessResult::Accepted);
+    TEST_ASSERT_EQUAL_UINT8(1, atB.outgoingCount);
+    TEST_ASSERT_EQUAL_UINT16(1, b.routes().select(1)->nextHopId);
+    auto echo = a.receive(fromB[0].bytes, fromB[0].size, 2, false, spare, body, sizeof(body));
+    TEST_ASSERT_TRUE(echo.check == lmcp::ProcessResult::Repeated);
+    TEST_ASSERT_EQUAL_UINT8(0, echo.outgoingCount);
+
+    auto atC = c.receive(fromB[0].bytes, fromB[0].size, 3, false, fromC, body, sizeof(body));
+    TEST_ASSERT_TRUE(atC.check == lmcp::ProcessResult::Accepted);
+    TEST_ASSERT_EQUAL_UINT8(1, atC.outgoingCount);
+    TEST_ASSERT_EQUAL_UINT16(2, c.routes().select(1)->nextHopId);
+    TEST_ASSERT_EQUAL_UINT32(5, cStored.value);
+    TEST_ASSERT_TRUE(c.rememberSent(fromC[0]));
+    lmcp::OutgoingPacket retry{};
+    TEST_ASSERT_TRUE(c.retryPending(retry));
+    TEST_ASSERT_EQUAL_UINT(fromC[0].size, retry.size);
+    TEST_ASSERT_EQUAL_MEMORY(fromC[0].bytes, retry.bytes, retry.size);
+
+    auto replyAtB = b.receive(fromC[0].bytes, fromC[0].size, 4, false,
+                              replyFromB, body, sizeof(body));
+    TEST_ASSERT_TRUE(replyAtB.check == lmcp::ProcessResult::Accepted);
+    TEST_ASSERT_EQUAL_UINT8(2, replyAtB.outgoingCount);
+    TEST_ASSERT_EQUAL_UINT16(3, b.routes().select(3)->nextHopId);
+    auto hackAtC = c.receive(replyFromB[0].bytes, replyFromB[0].size, 5, false,
+                             spare, body, sizeof(body));
+    TEST_ASSERT_TRUE(hackAtC.hopAcknowledged);
+    TEST_ASSERT_FALSE(c.retryPending(retry));
+    TEST_ASSERT_TRUE(b.rememberSent(replyFromB[1]));
+
+    auto replyAtA = a.receive(replyFromB[1].bytes, replyFromB[1].size, 6, false,
+                              fromA, body, sizeof(body));
+    TEST_ASSERT_TRUE(replyAtA.check == lmcp::ProcessResult::Accepted);
+    TEST_ASSERT_EQUAL_UINT8(1, replyAtA.outgoingCount);
+    TEST_ASSERT_EQUAL_UINT16(2, a.routes().select(3)->nextHopId);
+    TEST_ASSERT_EQUAL_UINT8(2, a.routes().select(3)->hopCount);
+    auto hackAtB = b.receive(fromA[0].bytes, fromA[0].size, 7, false,
+                             spare, body, sizeof(body));
+    TEST_ASSERT_TRUE(hackAtB.hopAcknowledged);
+    TEST_ASSERT_FALSE(b.retryPending(retry));
+
+    auto repeatAtB = b.receive(fromC[0].bytes, fromC[0].size, 8, false,
+                               spare, body, sizeof(body));
+    TEST_ASSERT_TRUE(repeatAtB.check == lmcp::ProcessResult::Repeated);
+    TEST_ASSERT_EQUAL_UINT8(1, repeatAtB.outgoingCount);
+    lmcp::PacketHeader repeatHeader{};
+    TEST_ASSERT_TRUE(lmcp::readHeader(spare[0].bytes, spare[0].size, repeatHeader));
+    TEST_ASSERT_EQUAL_HEX8(static_cast<std::uint8_t>(lmcp::MessageType::HACK), repeatHeader.messageType);
+}
+
+void test_route_miss_does_not_acknowledge_data() {
+    lmcp::RouteEntry routes[1]{};
+    lmcp::DuplicateRecord seen[2]{};
+    StoredSequence stored{0, 0, false};
+    lmcp::Node relay(2, 0x1234, true, 2, routes, 1, seen, 2, 1000, 0,
+                     saveSequence, &stored);
+    TEST_ASSERT_TRUE(relay.start(0, 0));
+    lmcp::PacketHeader data{};
+    data.messageType = static_cast<std::uint8_t>(lmcp::MessageType::DATA);
+    data.networkId = 0x1234;
+    data.sourceId = 1;
+    data.destinationId = 3;
+    data.nextHopId = 2;
+    data.currentSenderId = 1;
+    data.hopLimit = 2;
+    data.packetId = 8;
+    std::uint8_t packet[32]{};
+    TEST_ASSERT_TRUE(lmcp::writeHeader(data, packet, sizeof(packet)));
+    lmcp::OutgoingPacket output[2]{};
+    std::uint8_t body[2]{};
+    auto result = relay.receive(packet, sizeof(packet), 1, false, output, body, sizeof(body));
+    TEST_ASSERT_TRUE(result.check == lmcp::ProcessResult::Accepted);
+    TEST_ASSERT_EQUAL_UINT8(0, result.outgoingCount);
+}
+
+void test_sequence_save_failure_prevents_transmission_and_restart_reuses_saved_value() {
+    StoredSequence aStored{0, 0, true}, cStored{4, 0, true};
+    lmcp::RouteEntry aRoutes[2]{}, cRoutes[2]{};
+    lmcp::DuplicateRecord aSeen[4]{}, cSeen[4]{};
+    lmcp::Node a(1, 0x1234, false, 2, aRoutes, 2, aSeen, 4, 1000, 0,
+                 saveSequence, &aStored);
+    lmcp::Node c(3, 0x1234, false, 2, cRoutes, 2, cSeen, 4, 1000, 4,
+                 saveSequence, &cStored);
+    TEST_ASSERT_TRUE(a.start(0, 0));
+    TEST_ASSERT_TRUE(c.start(0, 0));
+    lmcp::OutgoingPacket request{};
+    TEST_ASSERT_FALSE(a.requestRoute(3, 2, 0, request));
+    TEST_ASSERT_EQUAL_UINT(0, request.size);
+    TEST_ASSERT_EQUAL_UINT32(0, aStored.value);
+    aStored.fail = false;
+    TEST_ASSERT_TRUE(a.requestRoute(3, 2, 1, request));
+    TEST_ASSERT_EQUAL_UINT32(2, aStored.value);
+
+    lmcp::OutgoingPacket response[2]{};
+    std::uint8_t body[8]{};
+    auto atC = c.receive(request.bytes, request.size, 2, false,
+                         response, body, sizeof(body));
+    TEST_ASSERT_TRUE(atC.check == lmcp::ProcessResult::Accepted);
+    TEST_ASSERT_EQUAL_UINT8(0, atC.outgoingCount);
+    TEST_ASSERT_EQUAL_UINT(0, response[0].size);
+    TEST_ASSERT_EQUAL_UINT32(4, cStored.value);
+
+    lmcp::RouteEntry rebootRoutes[2]{};
+    lmcp::DuplicateRecord rebootSeen[4]{};
+    lmcp::Node rebootedA(1, 0x1234, false, 2, rebootRoutes, 2, rebootSeen, 4,
+                         1000, aStored.value, saveSequence, &aStored);
+    TEST_ASSERT_TRUE(rebootedA.start(0, 0));
+    TEST_ASSERT_TRUE(rebootedA.requestRoute(3, 2, 1, request));
+    TEST_ASSERT_EQUAL_UINT32(3, aStored.value);
+}
+
+void test_sequence_loads_from_file_after_reboot() {
+    std::string path = "lmcp-node-sequence-test.bin";
+    std::remove(path.c_str());
+    std::uint32_t retained = 0;
+    {
+        lmcp::RouteEntry routes[1]{};
+        lmcp::DuplicateRecord seen[2]{};
+        lmcp::Node node(1, 0x1234, false, 2, routes, 1, seen, 2, 1000,
+                        retained, saveSequenceFile, &path);
+        TEST_ASSERT_TRUE(node.start(0, 0));
+        lmcp::OutgoingPacket packet{};
+        TEST_ASSERT_TRUE(node.requestRoute(3, 2, 0, packet));
+    }
+    TEST_ASSERT_TRUE(loadSequenceFile(path.c_str(), retained));
+    TEST_ASSERT_EQUAL_UINT32(1, retained);
+    {
+        lmcp::RouteEntry routes[1]{};
+        lmcp::DuplicateRecord seen[2]{};
+        lmcp::Node rebooted(1, 0x1234, false, 2, routes, 1, seen, 2, 1000,
+                            retained, saveSequenceFile, &path);
+        TEST_ASSERT_TRUE(rebooted.start(0, 0));
+        lmcp::OutgoingPacket packet{};
+        TEST_ASSERT_TRUE(rebooted.requestRoute(3, 2, 1, packet));
+    }
+    TEST_ASSERT_TRUE(loadSequenceFile(path.c_str(), retained));
+    TEST_ASSERT_EQUAL_UINT32(2, retained);
+    TEST_ASSERT_EQUAL_INT(0, std::remove(path.c_str()));
+}
+
+} // namespace
+
+void setUp() {}
+void tearDown() {}
+
+int main() {
+    UNITY_BEGIN();
+    RUN_TEST(test_three_nodes_discover_route_when_packets_arrive);
+    RUN_TEST(test_route_miss_does_not_acknowledge_data);
+    RUN_TEST(test_sequence_save_failure_prevents_transmission_and_restart_reuses_saved_value);
+    RUN_TEST(test_sequence_loads_from_file_after_reboot);
+    return UNITY_END();
+}

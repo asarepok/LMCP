@@ -5,11 +5,13 @@ Run the commands in this file from the LMCP project directory.
 ## What is here
 
 - `packet_test.cpp` tests packet formats and message bodies.
+- `routing_test.cpp` tests route selection, discovery through three nodes, forwarding, and route failure.
 - `identity_test.cpp` tests identity records and the identity directory.
 - `security_test.cpp` tests key exchange, signatures, encryption, and counters.
 - `integration/authentication_test.cpp` tests the full peer-authentication exchange and session retry flow.
 - `integration/ns3/` contains the simulated radio network used by the integration test.
-- `integration/fixtures/` creates packets using the LMCP library.
+- `integration/fixtures/` creates packet and authentication demonstration data using the LMCP library.
+- `integration/ns3/live_routing/` runs three live LMCP node instances over simulated radios.
 - `integration/wireshark/` contains the capture source, Lua plugin, and plugin test.
 - `integration/run_scenario.py` runs one named packet scenario through the simulated radios.
 - `integration/test_integration.py` runs scenarios through one live capture and checks the complete path.
@@ -79,7 +81,18 @@ python3 tests/integration/run_scenario.py authentication
 
 With the **LMCP ns-3 simulation** capture open, this displays `AUTHA`, `AUTHREP`, `AUTHO`, and the protected `ACK` travelling through the shown relay path. It is for viewing the flow, not for testing radio behaviour.
 
-The Source and Destination columns show the simulated radio event. The LMCP fields show the packet's own IDs. The `DATA` body is encrypted with fixed test keys; the plugin does not decrypt it or verify its tag. These tests use the LMCP library to create packets, but the simulated relay's forwarding is test code. LMCP routing and a full authentication exchange over the simulated network are still to come.
+The Source and Destination columns show the simulated radio event. The LMCP fields show the packet's own IDs. The `DATA` body is encrypted with fixed test keys; the plugin does not decrypt it or verify its tag. These tests use the LMCP library to create packets, but the simulated relay's forwarding is test code. Running LMCP routing and authentication over the simulated radios is still to come.
+
+## Routing discovery in Wireshark
+
+Build the LMCP library, start the **LMCP ns-3 simulation** capture in Wireshark, and run:
+
+```sh
+cmake --build build --target lmcp
+python3 tests/integration/run_scenario.py routing
+```
+
+The capture shows A's `RREQ` through B to C, C's `RREP` through B to A, and the two hop acknowledgements. Each simulated node runs the LMCP receive flow when a radio packet arrives. The existing capture socket shows each transmission and reception, including packets heard by nodes that are not the addressed next hop. This scenario tests route discovery and forwarding; authentication and encrypted application data over live nodes remain later tests.
 
 ## Check the Wireshark tools
 

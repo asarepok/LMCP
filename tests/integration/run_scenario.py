@@ -17,10 +17,10 @@ SOCKET_PATH = os.environ.get("LMCP_CAPTURE_SOCKET", f"/tmp/lmcp-ns3-{os.getuid()
 AUTH_FIXTURE = ROOT / "build" / "lmcp_authentication_fixture"
 
 
-def run_authentication_scenario():
-    if not AUTH_FIXTURE.is_file():
-        raise RuntimeError("Build the fixture first: cmake --build build --target lmcp_authentication_fixture")
-    events = subprocess.check_output([str(AUTH_FIXTURE)], text=True).splitlines()
+def stream_fixture_events(fixture, marker, name):
+    if not fixture.is_file():
+        raise RuntimeError(f"Build the fixture first: cmake --build build --target {fixture.name}")
+    events = subprocess.check_output([str(fixture)], text=True).splitlines()
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
         try:
             connection.connect(SOCKET_PATH)
@@ -28,26 +28,64 @@ def run_authentication_scenario():
             raise RuntimeError("Start the LMCP ns-3 simulation capture in Wireshark first") from error
         for index, line in enumerate(events):
             parts = line.split(" ", 4)
-            if len(parts) != 5 or parts[0] != "AUTH_EVENT":
-                raise RuntimeError("Authentication scenario produced an invalid event")
+            if len(parts) != 5 or parts[0] != marker:
+                raise RuntimeError(f"{name} scenario produced an invalid event")
             interface, source, destination, payload = parts[1:]
             connection.sendall(
                 f"LMCP_CAPTURE {interface} {index * 250_000_000} {source} {destination} {payload}\n".encode("ascii")
             )
             time.sleep(0.25)
-    print("Authentication scenario sent AUTHA, AUTHREP, AUTHO, and protected ACK events")
+    print(f"{name} scenario sent {len(events)} packet events")
+
+
+def run_routing_scenario():
+    if not (ROOT / "build" / "liblmcp.a").is_file():
+        raise RuntimeError("Build the library first: cmake --build build --target lmcp")
+    if not (NS3 / "ns3").is_file():
+        raise RuntimeError(f"ns-3 not found at {NS3}")
+    source = ROOT / "tests" / "integration" / "ns3" / "live_routing"
+    target = NS3 / "scratch" / "lmcp_live_routing"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        try:
+            connection.connect(SOCKET_PATH)
+        except OSError as error:
+            raise RuntimeError("Start the LMCP ns-3 simulation capture in Wireshark first") from error
+        shutil.copytree(source, target, dirs_exist_ok=True)
+        process = subprocess.Popen(
+            [str(NS3 / "ns3"), "run", "live_routing"],
+            cwd=NS3, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, bufsize=1,
+        )
+        try:
+            count = 0
+            for line in process.stdout:
+                if line.startswith("LMCP_CAPTURE "):
+                    connection.sendall(line.encode("ascii"))
+                    count += 1
+                else:
+                    print(line, end="", flush=True)
+            result = process.wait()
+            if result == 0:
+                print(f"Routing scenario delivered {count} radio events")
+            return result
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                process.wait()
 
 
 def main():
     parser = argparse.ArgumentParser(description="Run one LMCP integration scenario")
-    parser.add_argument("scenario", nargs="?", choices=("rreq", "data", "authentication"), default=None)
+    parser.add_argument("scenario", nargs="?", choices=("rreq", "data", "authentication", "routing"), default=None)
     parser.add_argument("--packet", choices=("rreq", "data"), help=argparse.SUPPRESS)
     parser.add_argument("--fixture", type=Path, default=ROOT / "build" / "lmcp_packet_fixture")
     args = parser.parse_args()
     scenario = args.scenario or args.packet or "rreq"
     if scenario == "authentication":
-        run_authentication_scenario()
+        stream_fixture_events(AUTH_FIXTURE, "AUTH_EVENT", "Authentication")
         return 0
+    if scenario == "routing":
+        return run_routing_scenario()
     source = ROOT / "tests" / "integration" / "ns3" / "direct_lora.cc"
     target = NS3 / "scratch" / "direct_lora.cc"
     fixture = args.fixture.resolve()

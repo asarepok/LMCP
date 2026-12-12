@@ -13,7 +13,7 @@ import time
 
 INTERFACE = "lmcp-ns3"
 LINK_TYPE = 147  # USER0: raw simulated radio payload, not Ethernet or IP.
-NAMES = ("A transmit", "B receive", "B transmit", "C receive")
+NAMES = ("Radio transmit 1", "Radio receive 1", "Radio transmit 2", "Radio receive 2")
 SOCKET_PATH = os.environ.get("LMCP_CAPTURE_SOCKET", f"/tmp/lmcp-ns3-{os.getuid()}.sock")
 
 
