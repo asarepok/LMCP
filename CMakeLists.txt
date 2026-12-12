@@ -24,6 +24,7 @@ add_library(lmcp
   src/internal/Messages.cpp
   src/internal/Authentication.cpp
   src/internal/Security.cpp
+  src/internal/PacketProcessor.cpp
   src/internal/monocypher/monocypher.c
   src/internal/monocypher/monocypher-ed25519.c
   src/internal/Routing.cpp
@@ -61,6 +62,11 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/packet_test.cpp")
     add_executable(security_test tests/security_test.cpp)
     target_link_libraries(security_test PRIVATE lmcp unity)
     add_test(NAME security_test COMMAND security_test)
+  endif()
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/packet_processor_test.cpp")
+    add_executable(packet_processor_test tests/packet_processor_test.cpp)
+    target_link_libraries(packet_processor_test PRIVATE lmcp unity)
+    add_test(NAME packet_processor_test COMMAND packet_processor_test)
   endif()
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/authentication_test.cpp")
     add_executable(authentication_integration_test tests/integration/authentication_test.cpp)
