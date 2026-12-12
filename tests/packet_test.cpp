@@ -422,6 +422,101 @@ void test_data_body_rejects_invalid_input() {
     TEST_ASSERT_EQUAL_UINT(2, decoded.size);
 }
 
+void test_packet_encryption() {
+    std::uint8_t key[16], session[8];
+    for (std::size_t i = 0; i < sizeof(key); ++i) key[i] = static_cast<std::uint8_t>(i);
+    for (std::size_t i = 0; i < sizeof(session); ++i) session[i] = static_cast<std::uint8_t>(i + 16);
+    const std::uint8_t headerBytes[] = {0x01,0x01,0x12,0x34,0x00,0x01,0x00,0x02,
+                                        0x00,0x03,0x00,0x01,0x05,0x10,0x20};
+    const std::uint8_t plain[] = {0x01,0xde,0xad,0xbe,0xef};
+    // Expected ciphertext and tag calculated independently using AES-128-CCM.
+    const std::uint8_t expected[] = {0x55,0x0d,0x4f,0x1d,0x29,0x0a,0x0b,0x0c,0x0d,
+                                     0x5a,0x60,0xf5,0x26,0xda,0x7f,0x0f,0x51,0x12,0xeb,0xfb,0x4e};
+    std::array<std::uint8_t, 256> packet{};
+    for (std::size_t i = 0; i < sizeof(headerBytes); ++i) packet[i] = headerBytes[i];
+    std::size_t packetSize = 0;
+    TEST_ASSERT_TRUE(lmcp::encryptPacket(key, session, 0x0a0b0c0d, plain, sizeof(plain),
+                                         packet.data(), packet.size(), packetSize));
+    TEST_ASSERT_EQUAL_UINT(36, packetSize);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(headerBytes, packet.data(), sizeof(headerBytes));
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(expected, packet.data() + 15, sizeof(expected));
+    std::array<std::uint8_t, 36> inPlace{};
+    for (std::size_t i = 0; i < sizeof(headerBytes); ++i) inPlace[i] = headerBytes[i];
+    for (std::size_t i = 0; i < sizeof(plain); ++i) inPlace[15 + i] = plain[i];
+    std::size_t inPlaceSize = 0;
+    TEST_ASSERT_TRUE(lmcp::encryptPacket(key, session, 0x0a0b0c0d, inPlace.data() + 15,
+                                         sizeof(plain), inPlace.data(), inPlace.size(), inPlaceSize));
+    TEST_ASSERT_EQUAL_UINT(36, inPlaceSize);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(expected, inPlace.data() + 15, sizeof(expected));
+    std::array<std::uint8_t, 224> decoded{};
+    std::size_t decodedSize = 0;
+    std::uint32_t counter = 0;
+    TEST_ASSERT_TRUE(lmcp::decryptPacket(key, session, packet.data(), packetSize, decoded.data(),
+                                         decoded.size(), decodedSize, counter));
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(plain, decoded.data(), sizeof(plain));
+    TEST_ASSERT_EQUAL_UINT(sizeof(plain), decodedSize);
+    TEST_ASSERT_EQUAL_HEX32(0x0a0b0c0d, counter);
+
+    for (std::size_t i : {0u, 1u, 2u, 4u, 6u, 13u, 15u, 20u, 24u}) {
+        packet[i] ^= 1;
+        decoded.fill(0x7e); decodedSize = 99; counter = 0x12345678;
+        TEST_ASSERT_FALSE(lmcp::decryptPacket(key, session, packet.data(), packetSize, decoded.data(),
+                                             decoded.size(), decodedSize, counter));
+        TEST_ASSERT_EACH_EQUAL_HEX8(0x7e, decoded.data(), decoded.size());
+        TEST_ASSERT_EQUAL_UINT(99, decodedSize);
+        TEST_ASSERT_EQUAL_HEX32(0x12345678, counter);
+        packet[i] ^= 1;
+    }
+    for (std::size_t i = 8; i <= 12; ++i) packet[i] ^= 1;
+    TEST_ASSERT_TRUE(lmcp::decryptPacket(key, session, packet.data(), packetSize, decoded.data(),
+                                         decoded.size(), decodedSize, counter));
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(plain, decoded.data(), sizeof(plain));
+    session[0] ^= 1;
+    decoded.fill(0x7e); decodedSize = 99; counter = 0x12345678;
+    TEST_ASSERT_FALSE(lmcp::decryptPacket(key, session, packet.data(), packetSize, decoded.data(),
+                                          decoded.size(), decodedSize, counter));
+    TEST_ASSERT_EACH_EQUAL_HEX8(0x7e, decoded.data(), decoded.size());
+    TEST_ASSERT_EQUAL_UINT(99, decodedSize);
+    TEST_ASSERT_EQUAL_HEX32(0x12345678, counter);
+    session[0] ^= 1;
+    key[0] ^= 1;
+    TEST_ASSERT_FALSE(lmcp::decryptPacket(key, session, packet.data(), packetSize, decoded.data(),
+                                         decoded.size(), decodedSize, counter));
+}
+
+void test_packet_encryption_boundaries() {
+    const std::uint8_t key[16]{}, session[8]{};
+    std::array<std::uint8_t, 256> packet{}, body{};
+    body.fill(0xa5);
+    std::size_t packetSize = 99, bodySize = 99;
+    std::uint32_t counter = 99;
+    TEST_ASSERT_FALSE(lmcp::encryptPacket(key, session, 1, body.data(), 225,
+                                          packet.data(), packet.size(), packetSize));
+    TEST_ASSERT_FALSE(lmcp::encryptPacket(key, session, 1, body.data(), 224,
+                                          packet.data(), 254, packetSize));
+    TEST_ASSERT_EQUAL_UINT(99, packetSize);
+    TEST_ASSERT_TRUE(lmcp::encryptPacket(key, session, 1, body.data(), 224,
+                                         packet.data(), 255, packetSize));
+    TEST_ASSERT_EQUAL_UINT(255, packetSize);
+    TEST_ASSERT_FALSE(lmcp::decryptPacket(key, session, packet.data(), packetSize, body.data(),
+                                          223, bodySize, counter));
+    body.fill(0x7e);
+    TEST_ASSERT_TRUE(lmcp::decryptPacket(key, session, packet.data(), packetSize, body.data(),
+                                         224, bodySize, counter));
+    TEST_ASSERT_EQUAL_UINT(224, bodySize);
+    TEST_ASSERT_EACH_EQUAL_HEX8(0xa5, body.data(), 224);
+    TEST_ASSERT_TRUE(lmcp::decryptPacket(key, session, packet.data(), packetSize, packet.data() + 15,
+                                         224, bodySize, counter));
+    TEST_ASSERT_EACH_EQUAL_HEX8(0xa5, packet.data() + 15, 224);
+    TEST_ASSERT_TRUE(lmcp::encryptPacket(key, session, 2, nullptr, 0,
+                                         packet.data(), packet.size(), packetSize));
+    TEST_ASSERT_EQUAL_UINT(31, packetSize);
+    TEST_ASSERT_TRUE(lmcp::decryptPacket(key, session, packet.data(), packetSize, nullptr, 0, bodySize, counter));
+    TEST_ASSERT_EQUAL_UINT(0, bodySize);
+    TEST_ASSERT_FALSE(lmcp::decryptPacket(key, session, packet.data(), 30, nullptr, 0, bodySize, counter));
+    TEST_ASSERT_FALSE(lmcp::decryptPacket(key, session, packet.data(), 256, body.data(), body.size(), bodySize, counter));
+}
+
 } // namespace
 
 void setUp() {}
@@ -448,5 +543,7 @@ int main() {
     RUN_TEST(test_pong_body);
     RUN_TEST(test_data_bodies);
     RUN_TEST(test_data_body_rejects_invalid_input);
+    RUN_TEST(test_packet_encryption);
+    RUN_TEST(test_packet_encryption_boundaries);
     return UNITY_END();
 }

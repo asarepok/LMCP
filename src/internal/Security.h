@@ -87,6 +87,27 @@ private:
     bool ready_;
 };
 
+constexpr std::size_t ENCRYPTION_COUNTER_SIZE = 4;
+constexpr std::size_t AUTHENTICATION_TAG_SIZE = 12;
+constexpr std::size_t MAX_ENCRYPTED_BODY_SIZE = MAX_PACKET_SIZE - HEADER_SIZE -
+                                                ENCRYPTION_COUNTER_SIZE - AUTHENTICATION_TAG_SIZE;
+
+// Protects a body using the existing header in packet. See architecture.md §4.3.2 and §5.
+// The caller must use a new counter for every newly encrypted packet under the same key.
+// On failure packet and packetSize are unchanged. The body may overlap packet.
+bool encryptPacket(const std::uint8_t (&key)[SESSION_KEY_SIZE],
+                   const std::uint8_t (&sessionValue)[SESSION_VALUE_SIZE], std::uint32_t counter,
+                   const std::uint8_t* body, std::size_t bodySize,
+                   std::uint8_t* packet, std::size_t capacity, std::size_t& packetSize);
+
+// Checks the tag before writing the body. Does not perform duplicate or replay checks.
+// On failure the output buffer, bodySize, and counter are unchanged.
+bool decryptPacket(const std::uint8_t (&key)[SESSION_KEY_SIZE],
+                   const std::uint8_t (&sessionValue)[SESSION_VALUE_SIZE],
+                   const std::uint8_t* packet, std::size_t packetSize,
+                   std::uint8_t* body, std::size_t capacity, std::size_t& bodySize,
+                   std::uint32_t& counter);
+
 // The fields of a node's identity record. See architecture.md §4.1.1.
 struct IdentityRecord {
     std::uint16_t networkId;

@@ -4,10 +4,86 @@
 #include "monocypher/monocypher.h"
 #include "mbedtls/hkdf.h"
 #include "mbedtls/md.h"
+#include "mbedtls/ccm.h"
 
 #include <cstring>
 
 namespace lmcp {
+
+namespace {
+// Relays may change bytes 8 through 12. See architecture.md §4.3.2.
+void protectedHeader(const std::uint8_t* packet, std::uint8_t (&aad)[10]) {
+    std::memcpy(aad, packet, 8);
+    std::memcpy(aad + 8, packet + 13, 2);
+}
+} // namespace
+
+bool encryptPacket(const std::uint8_t (&key)[SESSION_KEY_SIZE],
+                   const std::uint8_t (&sessionValue)[SESSION_VALUE_SIZE], std::uint32_t counter,
+                   const std::uint8_t* body, std::size_t bodySize,
+                   std::uint8_t* packet, std::size_t capacity, std::size_t& packetSize) {
+    if (packet == nullptr || bodySize > MAX_ENCRYPTED_BODY_SIZE ||
+        capacity < HEADER_SIZE + bodySize + ENCRYPTION_COUNTER_SIZE + AUTHENTICATION_TAG_SIZE ||
+        (bodySize != 0 && body == nullptr)) return false;
+    std::uint8_t nonce[SESSION_VALUE_SIZE + ENCRYPTION_COUNTER_SIZE];
+    std::memcpy(nonce, sessionValue, SESSION_VALUE_SIZE);
+    detail::writeUint32(nonce + SESSION_VALUE_SIZE, counter);
+    std::uint8_t aad[10];
+    protectedHeader(packet, aad);
+    std::uint8_t encrypted[MAX_ENCRYPTED_BODY_SIZE]{};
+    std::uint8_t tag[AUTHENTICATION_TAG_SIZE]{};
+    mbedtls_ccm_context context;
+    mbedtls_ccm_init(&context);
+    const int setKey = mbedtls_ccm_setkey(&context, MBEDTLS_CIPHER_ID_AES, key, 128);
+    const int result = setKey == 0 ? mbedtls_ccm_encrypt_and_tag(
+        &context, bodySize, nonce, sizeof(nonce), aad, sizeof(aad), body, encrypted, tag, sizeof(tag)) : -1;
+    mbedtls_ccm_free(&context);
+    if (result != 0) {
+        crypto_wipe(encrypted, sizeof(encrypted));
+        return false;
+    }
+    if (bodySize != 0) std::memcpy(packet + HEADER_SIZE, encrypted, bodySize);
+    detail::writeUint32(packet + HEADER_SIZE + bodySize, counter);
+    std::memcpy(packet + HEADER_SIZE + bodySize + ENCRYPTION_COUNTER_SIZE, tag, sizeof(tag));
+    packetSize = HEADER_SIZE + bodySize + ENCRYPTION_COUNTER_SIZE + AUTHENTICATION_TAG_SIZE;
+    crypto_wipe(encrypted, sizeof(encrypted));
+    return true;
+}
+
+bool decryptPacket(const std::uint8_t (&key)[SESSION_KEY_SIZE],
+                   const std::uint8_t (&sessionValue)[SESSION_VALUE_SIZE],
+                   const std::uint8_t* packet, std::size_t packetSize,
+                   std::uint8_t* body, std::size_t capacity, std::size_t& bodySize,
+                   std::uint32_t& counter) {
+    constexpr std::size_t overhead = HEADER_SIZE + ENCRYPTION_COUNTER_SIZE + AUTHENTICATION_TAG_SIZE;
+    if (packet == nullptr || packetSize < overhead || packetSize > MAX_PACKET_SIZE) return false;
+    const std::size_t length = packetSize - overhead;
+    if (capacity < length || (length != 0 && body == nullptr)) return false;
+    const std::uint8_t* counterBytes = packet + HEADER_SIZE + length;
+    std::uint8_t nonce[SESSION_VALUE_SIZE + ENCRYPTION_COUNTER_SIZE];
+    std::memcpy(nonce, sessionValue, SESSION_VALUE_SIZE);
+    std::memcpy(nonce + SESSION_VALUE_SIZE, counterBytes, ENCRYPTION_COUNTER_SIZE);
+    std::uint8_t aad[10];
+    protectedHeader(packet, aad);
+    std::uint8_t plain[MAX_ENCRYPTED_BODY_SIZE]{};
+    mbedtls_ccm_context context;
+    mbedtls_ccm_init(&context);
+    const int setKey = mbedtls_ccm_setkey(&context, MBEDTLS_CIPHER_ID_AES, key, 128);
+    const int result = setKey == 0 ? mbedtls_ccm_auth_decrypt(
+        &context, length, nonce, sizeof(nonce), aad, sizeof(aad), packet + HEADER_SIZE,
+        plain, counterBytes + ENCRYPTION_COUNTER_SIZE, AUTHENTICATION_TAG_SIZE) : -1;
+    mbedtls_ccm_free(&context);
+    if (result != 0) {
+        crypto_wipe(plain, sizeof(plain));
+        return false;
+    }
+    const std::uint32_t decodedCounter = detail::readUint32(counterBytes);
+    if (length != 0) std::memmove(body, plain, length);
+    bodySize = length;
+    counter = decodedCounter;
+    crypto_wipe(plain, sizeof(plain));
+    return true;
+}
 
 RandomSource::RandomSource(RandomBytes randomBytes, void* context)
     : randomBytes_(randomBytes), context_(context) {}
