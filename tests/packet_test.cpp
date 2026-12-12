@@ -517,6 +517,87 @@ void test_packet_encryption_boundaries() {
     TEST_ASSERT_FALSE(lmcp::decryptPacket(key, session, packet.data(), 256, body.data(), body.size(), bodySize, counter));
 }
 
+void test_session_counters() {
+    lmcp::SendCounter sender(0xfffffffe);
+    std::uint32_t sent = 0;
+    TEST_ASSERT_TRUE(sender.take(sent));
+    TEST_ASSERT_EQUAL_HEX32(0xfffffffe, sent);
+    TEST_ASSERT_TRUE(sender.take(sent));
+    TEST_ASSERT_EQUAL_HEX32(0xffffffff, sent);
+    TEST_ASSERT_FALSE(sender.take(sent));
+    TEST_ASSERT_EQUAL_HEX32(0xffffffff, sent);
+
+    std::uint8_t storage[2]{};
+    lmcp::CounterWindow window(storage, sizeof(storage));
+    TEST_ASSERT_TRUE(window.isAvailable());
+    TEST_ASSERT_TRUE(window.recordAuthenticated(10) == lmcp::ReceivedCounter::New);
+    TEST_ASSERT_TRUE(window.recordAuthenticated(10) == lmcp::ReceivedCounter::Repeated);
+    TEST_ASSERT_TRUE(window.recordAuthenticated(8) == lmcp::ReceivedCounter::New);
+    TEST_ASSERT_TRUE(window.recordAuthenticated(8) == lmcp::ReceivedCounter::Repeated);
+    TEST_ASSERT_TRUE(window.recordAuthenticated(20) == lmcp::ReceivedCounter::New);
+    TEST_ASSERT_TRUE(window.recordAuthenticated(8) == lmcp::ReceivedCounter::Repeated);
+    TEST_ASSERT_TRUE(window.recordAuthenticated(4) == lmcp::ReceivedCounter::TooOld);
+    TEST_ASSERT_TRUE(window.recordAuthenticated(5) == lmcp::ReceivedCounter::New);
+    TEST_ASSERT_TRUE(window.recordAuthenticated(36) == lmcp::ReceivedCounter::New);
+    TEST_ASSERT_TRUE(window.recordAuthenticated(20) == lmcp::ReceivedCounter::TooOld);
+    window.clear();
+    TEST_ASSERT_TRUE(window.recordAuthenticated(0xffffffff) == lmcp::ReceivedCounter::New);
+    TEST_ASSERT_TRUE(window.recordAuthenticated(0) == lmcp::ReceivedCounter::TooOld);
+    lmcp::CounterWindow missing(nullptr, 1);
+    TEST_ASSERT_FALSE(missing.isAvailable());
+    TEST_ASSERT_TRUE(missing.recordAuthenticated(1) == lmcp::ReceivedCounter::Unavailable);
+}
+
+void test_tracked_packet_requires_authentication() {
+    const std::uint8_t key[16]{}, session[8]{};
+    const std::uint8_t plain[] = {0x01, 0x55};
+    std::array<std::uint8_t, 64> packet{};
+    std::uint8_t storage[1]{};
+    lmcp::CounterWindow window(storage, sizeof(storage));
+    std::array<std::uint8_t, 8> output{};
+    std::size_t packetSize = 0, bodySize = 77;
+    std::uint32_t counter = 77;
+    TEST_ASSERT_TRUE(lmcp::encryptPacket(key, session, 100, plain, sizeof(plain),
+                                         packet.data(), packet.size(), packetSize));
+    packet[packetSize - 1] ^= 1;
+    output.fill(0x7e);
+    TEST_ASSERT_TRUE(lmcp::decryptTrackedPacket(key, session, window, packet.data(), packetSize,
+                     output.data(), output.size(), bodySize, counter) == lmcp::ProtectedPacketResult::Invalid);
+    TEST_ASSERT_EQUAL_UINT(77, bodySize);
+    TEST_ASSERT_EQUAL_UINT32(77, counter);
+    TEST_ASSERT_EACH_EQUAL_HEX8(0x7e, output.data(), output.size());
+    packet[packetSize - 1] ^= 1;
+    TEST_ASSERT_TRUE(lmcp::decryptTrackedPacket(key, session, window, packet.data(), packetSize,
+                     output.data(), output.size(), bodySize, counter) == lmcp::ProtectedPacketResult::Accepted);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(plain, output.data(), sizeof(plain));
+    TEST_ASSERT_EQUAL_UINT32(100, counter);
+    // A forged high counter must not move the accepted range.
+    packet[15 + sizeof(plain)] = 0x80;
+    TEST_ASSERT_TRUE(lmcp::decryptTrackedPacket(key, session, window, packet.data(), packetSize,
+                     output.data(), output.size(), bodySize, counter) == lmcp::ProtectedPacketResult::Invalid);
+    packet[15 + sizeof(plain)] = 0;
+    TEST_ASSERT_TRUE(lmcp::decryptTrackedPacket(key, session, window, packet.data(), packetSize,
+                     output.data(), output.size(), bodySize, counter) == lmcp::ProtectedPacketResult::Repeated);
+    packet[packetSize - 1] ^= 1;
+    TEST_ASSERT_TRUE(lmcp::decryptTrackedPacket(key, session, window, packet.data(), packetSize,
+                     output.data(), output.size(), bodySize, counter) == lmcp::ProtectedPacketResult::Invalid);
+    packet[packetSize - 1] ^= 1;
+    TEST_ASSERT_TRUE(lmcp::decryptTrackedPacket(key, session, window, packet.data(), packetSize,
+                     output.data(), output.size(), bodySize, counter) == lmcp::ProtectedPacketResult::Repeated);
+    TEST_ASSERT_TRUE(lmcp::encryptPacket(key, session, 109, plain, sizeof(plain),
+                                         packet.data(), packet.size(), packetSize));
+    TEST_ASSERT_TRUE(lmcp::decryptTrackedPacket(key, session, window, packet.data(), packetSize,
+                     output.data(), output.size(), bodySize, counter) == lmcp::ProtectedPacketResult::Accepted);
+    TEST_ASSERT_TRUE(lmcp::encryptPacket(key, session, 100, plain, sizeof(plain),
+                                         packet.data(), packet.size(), packetSize));
+    output.fill(0x7e); bodySize = 77; counter = 77;
+    TEST_ASSERT_TRUE(lmcp::decryptTrackedPacket(key, session, window, packet.data(), packetSize,
+                     output.data(), output.size(), bodySize, counter) == lmcp::ProtectedPacketResult::TooOld);
+    TEST_ASSERT_EACH_EQUAL_HEX8(0x7e, output.data(), output.size());
+    TEST_ASSERT_EQUAL_UINT(77, bodySize);
+    TEST_ASSERT_EQUAL_UINT32(77, counter);
+}
+
 } // namespace
 
 void setUp() {}
@@ -545,5 +626,7 @@ int main() {
     RUN_TEST(test_data_body_rejects_invalid_input);
     RUN_TEST(test_packet_encryption);
     RUN_TEST(test_packet_encryption_boundaries);
+    RUN_TEST(test_session_counters);
+    RUN_TEST(test_tracked_packet_requires_authentication);
     return UNITY_END();
 }

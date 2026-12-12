@@ -7,8 +7,68 @@
 #include "mbedtls/ccm.h"
 
 #include <cstring>
+#include <limits>
 
 namespace lmcp {
+
+SendCounter::SendCounter(std::uint32_t first) : next_(first), exhausted_(false) {}
+
+bool SendCounter::take(std::uint32_t& counter) {
+    if (exhausted_) return false;
+    counter = next_;
+    if (next_ == std::numeric_limits<std::uint32_t>::max()) exhausted_ = true;
+    else ++next_;
+    return true;
+}
+
+CounterWindow::CounterWindow(std::uint8_t* storage, std::size_t size)
+    : storage_(size <= std::numeric_limits<std::uint32_t>::max() / 8 ? storage : nullptr),
+      size_(storage_ == nullptr ? 0 : size), highest_(0), hasHighest_(false) {
+    clear();
+}
+
+void CounterWindow::clear() {
+    if (size_ != 0) std::memset(storage_, 0, size_);
+    highest_ = 0;
+    hasHighest_ = false;
+}
+
+bool CounterWindow::isAvailable() const { return size_ != 0; }
+
+ReceivedCounter CounterWindow::recordAuthenticated(std::uint32_t counter) {
+    if (!isAvailable()) return ReceivedCounter::Unavailable;
+    const std::size_t bits = size_ * 8;
+    if (!hasHighest_) {
+        highest_ = counter;
+        hasHighest_ = true;
+        storage_[0] = 1;
+        return ReceivedCounter::New;
+    }
+    if (counter > highest_) {
+        const std::uint32_t shift = counter - highest_;
+        if (shift >= bits) {
+            std::memset(storage_, 0, size_);
+        } else {
+            // Move older accepted counters away from the newest position.
+            for (std::size_t i = bits; i-- > 0;) {
+                const bool set = i >= shift && (storage_[(i - shift) / 8] & (1u << ((i - shift) % 8))) != 0;
+                const std::uint8_t mask = static_cast<std::uint8_t>(1u << (i % 8));
+                if (set) storage_[i / 8] |= mask;
+                else storage_[i / 8] &= static_cast<std::uint8_t>(~mask);
+            }
+        }
+        highest_ = counter;
+        storage_[0] |= 1;
+        return ReceivedCounter::New;
+    }
+    const std::uint32_t distance = highest_ - counter;
+    if (distance >= bits) return ReceivedCounter::TooOld;
+    const std::uint8_t mask = static_cast<std::uint8_t>(1u << (distance % 8));
+    std::uint8_t& byte = storage_[distance / 8];
+    if ((byte & mask) != 0) return ReceivedCounter::Repeated;
+    byte |= mask;
+    return ReceivedCounter::New;
+}
 
 namespace {
 // Relays may change bytes 8 through 12. See architecture.md §4.3.2.
@@ -50,6 +110,31 @@ bool encryptPacket(const std::uint8_t (&key)[SESSION_KEY_SIZE],
     return true;
 }
 
+namespace {
+// The caller validates the packet length and clears the temporary plaintext.
+bool decryptInto(const std::uint8_t (&key)[SESSION_KEY_SIZE],
+                 const std::uint8_t (&sessionValue)[SESSION_VALUE_SIZE],
+                 const std::uint8_t* packet, std::size_t length,
+                 std::uint8_t (&plain)[MAX_ENCRYPTED_BODY_SIZE], std::uint32_t& counter) {
+    const std::uint8_t* counterBytes = packet + HEADER_SIZE + length;
+    std::uint8_t nonce[SESSION_VALUE_SIZE + ENCRYPTION_COUNTER_SIZE];
+    std::memcpy(nonce, sessionValue, SESSION_VALUE_SIZE);
+    std::memcpy(nonce + SESSION_VALUE_SIZE, counterBytes, ENCRYPTION_COUNTER_SIZE);
+    std::uint8_t aad[10];
+    protectedHeader(packet, aad);
+    mbedtls_ccm_context context;
+    mbedtls_ccm_init(&context);
+    const int setKey = mbedtls_ccm_setkey(&context, MBEDTLS_CIPHER_ID_AES, key, 128);
+    const int result = setKey == 0 ? mbedtls_ccm_auth_decrypt(
+        &context, length, nonce, sizeof(nonce), aad, sizeof(aad), packet + HEADER_SIZE,
+        plain, counterBytes + ENCRYPTION_COUNTER_SIZE, AUTHENTICATION_TAG_SIZE) : -1;
+    mbedtls_ccm_free(&context);
+    if (result != 0) return false;
+    counter = detail::readUint32(counterBytes);
+    return true;
+}
+} // namespace
+
 bool decryptPacket(const std::uint8_t (&key)[SESSION_KEY_SIZE],
                    const std::uint8_t (&sessionValue)[SESSION_VALUE_SIZE],
                    const std::uint8_t* packet, std::size_t packetSize,
@@ -59,30 +144,46 @@ bool decryptPacket(const std::uint8_t (&key)[SESSION_KEY_SIZE],
     if (packet == nullptr || packetSize < overhead || packetSize > MAX_PACKET_SIZE) return false;
     const std::size_t length = packetSize - overhead;
     if (capacity < length || (length != 0 && body == nullptr)) return false;
-    const std::uint8_t* counterBytes = packet + HEADER_SIZE + length;
-    std::uint8_t nonce[SESSION_VALUE_SIZE + ENCRYPTION_COUNTER_SIZE];
-    std::memcpy(nonce, sessionValue, SESSION_VALUE_SIZE);
-    std::memcpy(nonce + SESSION_VALUE_SIZE, counterBytes, ENCRYPTION_COUNTER_SIZE);
-    std::uint8_t aad[10];
-    protectedHeader(packet, aad);
     std::uint8_t plain[MAX_ENCRYPTED_BODY_SIZE]{};
-    mbedtls_ccm_context context;
-    mbedtls_ccm_init(&context);
-    const int setKey = mbedtls_ccm_setkey(&context, MBEDTLS_CIPHER_ID_AES, key, 128);
-    const int result = setKey == 0 ? mbedtls_ccm_auth_decrypt(
-        &context, length, nonce, sizeof(nonce), aad, sizeof(aad), packet + HEADER_SIZE,
-        plain, counterBytes + ENCRYPTION_COUNTER_SIZE, AUTHENTICATION_TAG_SIZE) : -1;
-    mbedtls_ccm_free(&context);
-    if (result != 0) {
+    std::uint32_t decodedCounter = 0;
+    if (!decryptInto(key, sessionValue, packet, length, plain, decodedCounter)) {
         crypto_wipe(plain, sizeof(plain));
         return false;
     }
-    const std::uint32_t decodedCounter = detail::readUint32(counterBytes);
     if (length != 0) std::memmove(body, plain, length);
     bodySize = length;
     counter = decodedCounter;
     crypto_wipe(plain, sizeof(plain));
     return true;
+}
+
+ProtectedPacketResult decryptTrackedPacket(
+    const std::uint8_t (&key)[SESSION_KEY_SIZE], const std::uint8_t (&sessionValue)[SESSION_VALUE_SIZE],
+    CounterWindow& window, const std::uint8_t* packet, std::size_t packetSize,
+    std::uint8_t* body, std::size_t capacity, std::size_t& bodySize, std::uint32_t& counter) {
+    if (!window.isAvailable()) return ProtectedPacketResult::Unavailable;
+    constexpr std::size_t overhead = HEADER_SIZE + ENCRYPTION_COUNTER_SIZE + AUTHENTICATION_TAG_SIZE;
+    if (packet == nullptr || packetSize < overhead || packetSize > MAX_PACKET_SIZE) return ProtectedPacketResult::Invalid;
+    const std::size_t length = packetSize - overhead;
+    if (capacity < length || (length != 0 && body == nullptr)) return ProtectedPacketResult::Invalid;
+    std::uint8_t plain[MAX_ENCRYPTED_BODY_SIZE]{};
+    std::size_t decodedSize = 0;
+    std::uint32_t decodedCounter = 0;
+    if (!decryptInto(key, sessionValue, packet, length, plain, decodedCounter)) {
+        crypto_wipe(plain, sizeof(plain));
+        return ProtectedPacketResult::Invalid;
+    }
+    decodedSize = length;
+    const ReceivedCounter status = window.recordAuthenticated(decodedCounter);
+    if (status == ReceivedCounter::TooOld || status == ReceivedCounter::Unavailable) {
+        crypto_wipe(plain, sizeof(plain));
+        return status == ReceivedCounter::TooOld ? ProtectedPacketResult::TooOld : ProtectedPacketResult::Unavailable;
+    }
+    if (decodedSize != 0) std::memmove(body, plain, decodedSize);
+    bodySize = decodedSize;
+    counter = decodedCounter;
+    crypto_wipe(plain, sizeof(plain));
+    return status == ReceivedCounter::Repeated ? ProtectedPacketResult::Repeated : ProtectedPacketResult::Accepted;
 }
 
 RandomSource::RandomSource(RandomBytes randomBytes, void* context)

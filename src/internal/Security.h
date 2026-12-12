@@ -108,6 +108,51 @@ bool decryptPacket(const std::uint8_t (&key)[SESSION_KEY_SIZE],
                    std::uint8_t* body, std::size_t capacity, std::size_t& bodySize,
                    std::uint32_t& counter);
 
+// One counter is used for each new encrypted packet in a session. See architecture.md §4.3.2.
+class SendCounter {
+public:
+    explicit SendCounter(std::uint32_t first = 0);
+    SendCounter(const SendCounter&) = delete;
+    SendCounter& operator=(const SendCounter&) = delete;
+    // Returns false after the last counter has been used; the counter never wraps.
+    bool take(std::uint32_t& counter);
+
+private:
+    std::uint32_t next_;
+    bool exhausted_;
+};
+
+enum class ReceivedCounter : std::uint8_t { New, Repeated, TooOld, Unavailable };
+constexpr std::size_t DEFAULT_COUNTER_WINDOW_BYTES = 4;
+
+// The supplied storage determines the remembered range and must outlive the window.
+// A window belongs to one session and cannot be copied. See architecture.md §4.3.3.
+class CounterWindow {
+public:
+    CounterWindow(std::uint8_t* storage, std::size_t size);
+    CounterWindow(const CounterWindow&) = delete;
+    CounterWindow& operator=(const CounterWindow&) = delete;
+    void clear();
+    bool isAvailable() const;
+    // Call only after the packet's authentication tag has been verified.
+    ReceivedCounter recordAuthenticated(std::uint32_t counter);
+
+private:
+    std::uint8_t* storage_;
+    std::size_t size_;
+    std::uint32_t highest_;
+    bool hasHighest_;
+};
+
+enum class ProtectedPacketResult : std::uint8_t { Accepted, Repeated, TooOld, Invalid, Unavailable };
+
+// Repeated packets are authenticated again; callers must not deliver them twice.
+// Failed, too-old, or unavailable packets leave body, bodySize, and counter unchanged.
+ProtectedPacketResult decryptTrackedPacket(
+    const std::uint8_t (&key)[SESSION_KEY_SIZE], const std::uint8_t (&sessionValue)[SESSION_VALUE_SIZE],
+    CounterWindow& window, const std::uint8_t* packet, std::size_t packetSize,
+    std::uint8_t* body, std::size_t capacity, std::size_t& bodySize, std::uint32_t& counter);
+
 // The fields of a node's identity record. See architecture.md §4.1.1.
 struct IdentityRecord {
     std::uint16_t networkId;
