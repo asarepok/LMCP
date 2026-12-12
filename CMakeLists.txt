@@ -22,6 +22,7 @@ add_library(lmcp
   src/LMCP.cpp
   src/internal/Packet.cpp
   src/internal/Messages.cpp
+  src/internal/Authentication.cpp
   src/internal/Security.cpp
   src/internal/monocypher/monocypher.c
   src/internal/monocypher/monocypher-ed25519.c

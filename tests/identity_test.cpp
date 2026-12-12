@@ -1,5 +1,6 @@
 #include "internal/Security.h"
 #include "internal/Messages.h"
+#include "internal/Authentication.h"
 #include "internal/monocypher/monocypher-ed25519.h"
 #include "mbedtls/hkdf.h"
 #include "mbedtls/md.h"
@@ -462,6 +463,87 @@ void test_mbedtls_ccm_available() {
     TEST_ASSERT_EQUAL_HEX8_ARRAY(plain, decrypted, sizeof(plain));
 }
 
+void test_authentication_exchange_prepares_matching_keys() {
+    std::uint8_t rootSeed[32]{}, aliceSeed[32]{}, bobSeed[32]{};
+    rootSeed[0] = 1; aliceSeed[0] = 2; bobSeed[0] = 3;
+    std::uint8_t rootPrivate[64], rootPublic[32], alicePrivate[64], alicePublic[32], bobPrivate[64], bobPublic[32];
+    crypto_ed25519_key_pair(rootPrivate, rootPublic, rootSeed);
+    crypto_ed25519_key_pair(alicePrivate, alicePublic, aliceSeed);
+    crypto_ed25519_key_pair(bobPrivate, bobPublic, bobSeed);
+    auto aliceRecord = makeRecord();
+    auto bobRecord = makeRecord();
+    aliceRecord.networkId = bobRecord.networkId = 0x1234;
+    aliceRecord.nodeId = 1; bobRecord.nodeId = 2;
+    aliceRecord.recordVersion = 1; bobRecord.recordVersion = 2;
+    for (std::size_t i = 0; i < 32; ++i) {
+        aliceRecord.publicSigningKey[i] = alicePublic[i];
+        bobRecord.publicSigningKey[i] = bobPublic[i];
+    }
+    auto signRecord = [&](lmcp::IdentityRecord& record) {
+        std::uint8_t bytes[lmcp::IDENTITY_RECORD_SIZE];
+        lmcp::writeIdentityRecord(record, bytes, sizeof(bytes));
+        crypto_ed25519_sign(record.rootSignature, rootPrivate, bytes,
+                            lmcp::IDENTITY_RECORD_SIZE - lmcp::ROOT_SIGNATURE_SIZE);
+    };
+    signRecord(aliceRecord); signRecord(bobRecord);
+    TestRandom aliceRandom{1, 0, false}, bobRandom{90, 0, false};
+    lmcp::RandomSource aliceSource(fillTestRandom, &aliceRandom), bobSource(fillTestRandom, &bobRandom);
+    lmcp::KnownIdentity aliceEntries[2]{}, bobEntries[2]{};
+    lmcp::IdentityStore aliceStore(aliceEntries, 2), bobStore(bobEntries, 2);
+    lmcp::AuthenticationAttempt alice(aliceRecord, alicePrivate, rootPublic, aliceSource, aliceStore);
+    lmcp::AuthenticationAttempt bob(bobRecord, bobPrivate, rootPublic, bobSource, bobStore);
+    lmcp::AuthA start{};
+    lmcp::AuthRep reply{};
+    lmcp::AuthO finish{};
+    TEST_ASSERT_FALSE(alice.start(1, start));
+    TEST_ASSERT_TRUE(alice.start(2, start));
+    auto badStart = start;
+    badStart.identity.rootSignature[0] ^= 1;
+    TEST_ASSERT_FALSE(bob.respond(1, badStart, reply));
+    TEST_ASSERT_TRUE(bob.respond(1, start, reply));
+    auto badReply = reply;
+    badReply.signature[0] ^= 1;
+    TEST_ASSERT_FALSE(alice.finish(2, badReply, finish));
+    TEST_ASSERT_FALSE(alice.finish(3, reply, finish));
+    TEST_ASSERT_FALSE(alice.candidateKeys().isReady());
+    TEST_ASSERT_TRUE(alice.finish(2, reply, finish));
+    TEST_ASSERT_TRUE(alice.candidateKeys().isReady());
+    auto badFinish = finish;
+    badFinish.signature[0] ^= 1;
+    TEST_ASSERT_FALSE(bob.receiveFinish(1, badFinish));
+    TEST_ASSERT_FALSE(bob.candidateKeys().isReady());
+    TEST_ASSERT_TRUE(bob.receiveFinish(1, finish));
+    TEST_ASSERT_TRUE(bob.candidateKeys().isReady());
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(alice.candidateKeys().initiatorToResponderKey(),
+                                bob.candidateKeys().initiatorToResponderKey(), 16);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(alice.candidateKeys().responderToInitiatorKey(),
+                                bob.candidateKeys().responderToInitiatorKey(), 16);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(alice.candidateKeys().sessionValue(), bob.candidateKeys().sessionValue(), 8);
+    alice.cancel(); bob.cancel();
+    TEST_ASSERT_FALSE(alice.candidateKeys().isReady());
+    TEST_ASSERT_FALSE(bob.candidateKeys().isReady());
+    TEST_ASSERT_TRUE(alice.start(2, start));
+    TEST_ASSERT_TRUE(bob.respond(1, start, reply));
+    TEST_ASSERT_TRUE(alice.finish(2, reply, finish));
+    aliceRecord.recordVersion = 2;
+    aliceRecord.roles = 1;
+    signRecord(aliceRecord);
+    TEST_ASSERT_TRUE(bobStore.accept(aliceRecord, rootPublic, 0x1234, 1) == lmcp::IdentityResult::Accepted);
+    TEST_ASSERT_FALSE(bob.receiveFinish(1, finish));
+    TEST_ASSERT_FALSE(bob.candidateKeys().isReady());
+    alice.cancel();
+    TEST_ASSERT_TRUE(alice.start(2, start));
+    TEST_ASSERT_EQUAL_UINT16(2, start.identity.recordVersion);
+    TEST_ASSERT_EQUAL_HEX8(1, start.identity.roles);
+    TEST_ASSERT_TRUE(bob.respond(1, start, reply));
+    TEST_ASSERT_TRUE(alice.finish(2, reply, finish));
+    TEST_ASSERT_TRUE(bob.receiveFinish(1, finish));
+    alice.cancel(); bob.cancel();
+    aliceRandom.fail = true;
+    TEST_ASSERT_FALSE(alice.start(2, start));
+    TEST_ASSERT_FALSE(alice.candidateKeys().isReady());
+}
+
 } // namespace
 
 void setUp() {}
@@ -481,5 +563,6 @@ int main() {
     RUN_TEST(test_temporary_key_exchange);
     RUN_TEST(test_mbedtls_hkdf_available);
     RUN_TEST(test_mbedtls_ccm_available);
+    RUN_TEST(test_authentication_exchange_prepares_matching_keys);
     return UNITY_END();
 }
