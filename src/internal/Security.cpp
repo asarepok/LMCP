@@ -405,7 +405,9 @@ IdentityResult IdentityStore::accept(const IdentityRecord& record, const std::ui
     for (std::size_t i = 0; i < count_; ++i) {
         KnownIdentity& entry = entries_[i];
         if (entry.nodeId != record.nodeId) continue;
-        if (record.recordVersion < entry.recordVersion) return IdentityResult::OlderVersion;
+        if (record.recordVersion < entry.recordVersion ||
+            (record.recordVersion == entry.recordVersion && record.roles != entry.roles))
+            return IdentityResult::OlderVersion;
         if (record.recordVersion > entry.recordVersion) {
             entry.recordVersion = record.recordVersion;
             entry.roles = record.roles;

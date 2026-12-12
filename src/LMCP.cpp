@@ -10,7 +10,9 @@ Node::Node(std::uint16_t nodeId, std::uint16_t networkId, bool relayEnabled,
            DuplicateRecord* duplicateStorage, std::size_t duplicateCapacity,
            std::uint32_t duplicateRetention, std::uint32_t retainedSequence,
            SaveSequence saveSequence, void* storageContext,
-           Session* session, VerifyControl verifyControl, void* verifyContext)
+           Session* session, VerifyControl verifyControl, void* verifyContext,
+           AuthenticationAttempt* authentication, IdentityStore* identities,
+           const std::uint8_t* rootPublicKey, IdentityRecord* ownIdentity)
     : nodeId_(nodeId), networkId_(networkId), relayEnabled_(relayEnabled),
       initialHopLimit_(initialHopLimit),
       routes_(routeStorage, routeCapacity),
@@ -18,8 +20,12 @@ Node::Node(std::uint16_t nodeId, std::uint16_t networkId, bool relayEnabled,
       sequence_(retainedSequence), saveSequence_(saveSequence), storageContext_(storageContext),
       ids_(), session_(session),
       verifyControl_(verifyControl), verifyContext_(verifyContext),
+      authentication_(authentication), identities_(identities), rootPublicKey_(rootPublicKey),
+      ownIdentity_(ownIdentity), authoBytes_{}, authoSize_(0), authoPacketId_(0),
+      deliveryHeader_{}, awaitingDelivery_(false), pingPacketId_(0), pingPeerId_(0),
+      awaitingPong_(false),
       pendingBytes_{}, pending_(pendingBytes_, sizeof(pendingBytes_)),
-      pendingHeader_{}, hasPending_(false) {}
+      pendingHeader_{}, hasPending_(false), lastSendError_(SendError::None) {}
 
 bool Node::start(std::uint32_t now, std::uint32_t packetIdReuseWait) {
     return initialHopLimit_ != 0 && ids_.start(now, packetIdReuseWait);
@@ -28,14 +34,191 @@ bool Node::start(std::uint32_t now, std::uint32_t packetIdReuseWait) {
 RoutingTable& Node::routes() { return routes_; }
 
 std::uint32_t Node::destinationSequence() const { return sequence_.value(); }
+SendError Node::lastSendError() const { return lastSendError_; }
+
+bool Node::makePlain(MessageType type, std::uint16_t destinationId,
+                     const std::uint8_t* body, std::size_t bodySize,
+                     std::uint32_t now, OutgoingPacket& output) {
+    output.size = 0;
+    lastSendError_ = SendError::None;
+    const RouteEntry* route = routes_.select(destinationId);
+    if (route == nullptr || destinationId == nodeId_ || destinationId == 0xffff) {
+        lastSendError_ = SendError::NoRoute;
+        return false;
+    }
+    if (bodySize > MAX_PACKET_SIZE - HEADER_SIZE || (bodySize != 0 && body == nullptr)) {
+        lastSendError_ = SendError::TooLarge;
+        return false;
+    }
+    std::uint16_t id;
+    if (!ids_.allocate(now, id)) { lastSendError_ = SendError::NotReady; return false; }
+    PacketHeader header{};
+    header.messageType = static_cast<std::uint8_t>(type);
+    header.networkId = networkId_;
+    header.sourceId = nodeId_;
+    header.destinationId = destinationId;
+    header.nextHopId = route->nextHopId;
+    header.currentSenderId = nodeId_;
+    header.hopLimit = initialHopLimit_;
+    header.packetId = id;
+    if (!writeHeader(header, output.bytes, sizeof(output.bytes))) return false;
+    if (bodySize != 0) std::memcpy(output.bytes + HEADER_SIZE, body, bodySize);
+    output.size = HEADER_SIZE + bodySize;
+    return true;
+}
+
+bool Node::makeProtected(MessageType type, std::uint16_t destinationId,
+                         const std::uint8_t* body, std::size_t bodySize,
+                         std::uint32_t now, OutgoingPacket& output) {
+    output.size = 0;
+    if (session_ != nullptr) session_->expireIfDue(now);
+    if (session_ == nullptr || !session_->matchesPeer(networkId_, nodeId_, destinationId) ||
+        bodySize > MAX_ENCRYPTED_BODY_SIZE || (bodySize != 0 && body == nullptr)) {
+        lastSendError_ = bodySize > MAX_ENCRYPTED_BODY_SIZE ? SendError::TooLarge : SendError::NoSession;
+        return false;
+    }
+    if (!makePlain(type, destinationId, nullptr, 0, now, output)) return false;
+    output.size = 0;
+    if (!session_->encrypt(body, bodySize, output.bytes, sizeof(output.bytes), output.size)) {
+        lastSendError_ = SendError::NotReady;
+        return false;
+    }
+    return true;
+}
+
+bool Node::beginAuthentication(std::uint16_t peerId, std::uint32_t now, OutgoingPacket& output) {
+    output.size = 0;
+    if (authentication_ == nullptr || session_ == nullptr) {
+        lastSendError_ = SendError::NotReady;
+        return false;
+    }
+    if (routes_.select(peerId) == nullptr) { lastSendError_ = SendError::NoRoute; return false; }
+    AuthA message{};
+    std::uint8_t body[AUTHA_BODY_SIZE]{};
+    if (!authentication_->start(peerId, message)) {
+        lastSendError_ = SendError::AuthenticationFailed;
+        return false;
+    }
+    if (!writeAuthA(message, body, sizeof(body)) ||
+        !makePlain(MessageType::AUTHA, peerId, body, sizeof(body), now, output)) {
+        authentication_->cancel();
+        if (lastSendError_ == SendError::None) lastSendError_ = SendError::AuthenticationFailed;
+        return false;
+    }
+    authoSize_ = 0;
+    return true;
+}
+
+bool Node::retryAuthenticationFinish(OutgoingPacket& output) const {
+    output.size = 0;
+    AuthO message{};
+    if (authentication_ == nullptr || !authentication_->retryFinish(message) || authoSize_ == 0) return false;
+    std::memcpy(output.bytes, authoBytes_, authoSize_);
+    output.size = authoSize_;
+    return true;
+}
+
+void Node::cancelAuthentication() {
+    if (authentication_ != nullptr) authentication_->cancel();
+    authoSize_ = 0;
+}
+
+bool Node::sendData(std::uint16_t destinationId, const std::uint8_t* data, std::size_t size,
+                    bool hopAcks, bool deliveryAck, std::uint32_t now, OutgoingPacket& output) {
+    output.size = 0;
+    if (destinationId == 0xffff || destinationId == nodeId_) {
+        lastSendError_ = SendError::NoRoute;
+        return false;
+    }
+    if (size > MAX_APPLICATION_DATA_SIZE || (size != 0 && data == nullptr)) {
+        lastSendError_ = SendError::TooLarge;
+        return false;
+    }
+    if (deliveryAck && awaitingDelivery_) { lastSendError_ = SendError::Busy; return false; }
+    std::uint8_t body[1 + MAX_APPLICATION_DATA_SIZE]{};
+    if (!writeData({deliveryAck, data, size}, body, size + 1)) return false;
+    if (!makeProtected(hopAcks ? MessageType::DATA : MessageType::DATAI,
+                       destinationId, body, size + 1, now, output)) return false;
+    if (deliveryAck) {
+        readHeader(output.bytes, output.size, deliveryHeader_);
+        awaitingDelivery_ = true;
+    }
+    return true;
+}
+
+bool Node::sendPing(std::uint16_t destinationId, std::uint32_t now, OutgoingPacket& output) {
+    output.size = 0;
+    if (awaitingPong_) { lastSendError_ = SendError::Busy; return false; }
+    if (!makeProtected(MessageType::PING, destinationId, nullptr, 0, now, output)) return false;
+    PacketHeader header{};
+    readHeader(output.bytes, output.size, header);
+    pingPacketId_ = header.packetId;
+    pingPeerId_ = destinationId;
+    awaitingPong_ = true;
+    return true;
+}
+
+bool Node::abandonDeliveryWait() {
+    if (!awaitingDelivery_) return false;
+    awaitingDelivery_ = false;
+    return true;
+}
+
+bool Node::abandonPingWait() {
+    if (!awaitingPong_) return false;
+    awaitingPong_ = false;
+    return true;
+}
+
+bool Node::broadcastIdentityUpdate(const IdentityRecord& record, std::uint32_t now,
+                                   OutgoingPacket& output) {
+    output.size = 0;
+    lastSendError_ = SendError::None;
+    if (rootPublicKey_ == nullptr || identities_ == nullptr || record.networkId != networkId_ ||
+        record.nodeId == 0xffff || record.recordVersion == 0 || (record.roles & 0xf8) != 0 ||
+        !verifyIdentityRecord(record, rootPublicKey_)) {
+        lastSendError_ = SendError::AuthenticationFailed;
+        return false;
+    }
+    std::uint16_t id;
+    if (!ids_.allocate(now, id)) { lastSendError_ = SendError::NotReady; return false; }
+    PacketHeader header{};
+    header.messageType = static_cast<std::uint8_t>(MessageType::MODI);
+    header.networkId = networkId_;
+    header.sourceId = nodeId_;
+    header.destinationId = 0xffff;
+    header.nextHopId = 0xffff;
+    header.currentSenderId = nodeId_;
+    header.hopLimit = initialHopLimit_;
+    header.packetId = id;
+    if (!writeHeader(header, output.bytes, sizeof(output.bytes)) ||
+        !writeModi({record}, output.bytes + HEADER_SIZE, MODI_BODY_SIZE)) return false;
+    if (identities_->accept(record, rootPublicKey_, networkId_, record.nodeId) != IdentityResult::Accepted) {
+        lastSendError_ = SendError::AuthenticationFailed;
+        return false;
+    }
+    output.size = HEADER_SIZE + MODI_BODY_SIZE;
+    duplicates_.remember(header, now);
+    if (ownIdentity_ != nullptr && record.nodeId == nodeId_ &&
+        record.recordVersion > ownIdentity_->recordVersion) {
+        *ownIdentity_ = record;
+        relayEnabled_ = (record.roles & 1) != 0;
+    }
+    return true;
+}
 
 bool Node::requestRoute(std::uint16_t destinationId, std::uint8_t hopLimit,
                         std::uint32_t now, OutgoingPacket& output) {
     output.size = 0;
+    lastSendError_ = SendError::None;
     if (!makeRouteRequest(nodeId_, networkId_, destinationId, hopLimit,
-                          sequence_, ids_, now, output.bytes, sizeof(output.bytes), output.size)) return false;
+                          sequence_, ids_, now, output.bytes, sizeof(output.bytes), output.size)) {
+        lastSendError_ = SendError::NotReady;
+        return false;
+    }
     if (saveSequence_ == nullptr || !saveSequence_(storageContext_, sequence_.value())) {
         output.size = 0;
+        lastSendError_ = SendError::StorageFailed;
         return false;
     }
     PacketHeader header{};
@@ -50,7 +233,130 @@ ReceiveOutcome Node::receive(const std::uint8_t* packet, std::size_t packetSize,
                              std::uint8_t* plaintext, std::size_t plaintextCapacity) {
     output[0].size = output[1].size = 0;
     ReceiveOutcome outcome{ProcessResult::InvalidPacket, 0, false, 0, false};
+    if (session_ != nullptr) session_->expireIfDue(now);
     PacketHeader header{};
+    if (identities_ != nullptr && rootPublicKey_ != nullptr &&
+        checkReceivedPacket(packet, packetSize, networkId_, nodeId_, header) == ReceiveCheckResult::Accepted &&
+        static_cast<MessageType>(header.messageType) == MessageType::MODI) {
+        Modi update{};
+        if (!readModi(packet + HEADER_SIZE, packetSize - HEADER_SIZE, update) ||
+            identities_->accept(update.identity, rootPublicKey_, networkId_, update.identity.nodeId) !=
+                IdentityResult::Accepted) {
+            outcome.check = ProcessResult::SecurityFailed;
+            return outcome;
+        }
+        if (duplicates_.contains(header, now)) {
+            outcome.check = ProcessResult::Repeated;
+            return outcome;
+        }
+        duplicates_.remember(header, now);
+        if (ownIdentity_ != nullptr && update.identity.nodeId == nodeId_ &&
+            update.identity.recordVersion > ownIdentity_->recordVersion) {
+            *ownIdentity_ = update.identity;
+            relayEnabled_ = (update.identity.roles & 1) != 0;
+        }
+        outcome.check = ProcessResult::Accepted;
+        if (header.hopLimit > 1) {
+            std::memcpy(output[0].bytes, packet, packetSize);
+            header.currentSenderId = nodeId_;
+            --header.hopLimit;
+            if (writeHeader(header, output[0].bytes, packetSize)) {
+                output[0].size = packetSize;
+                outcome.outgoingCount = 1;
+            }
+        }
+        return outcome;
+    }
+    // Authentication bodies verify themselves. A failed signature must not enter
+    // the duplicate cache. See architecture.md §3.4 and §4.2.
+    if (authentication_ != nullptr && session_ != nullptr &&
+        checkReceivedPacket(packet, packetSize, networkId_, nodeId_, header) == ReceiveCheckResult::Accepted &&
+        header.destinationId == nodeId_) {
+        const auto authType = static_cast<MessageType>(header.messageType);
+        const RouteEntry* back = routes_.select(header.sourceId);
+        if (authType == MessageType::ACK && authoSize_ != 0 &&
+            authentication_->confirmInitiator(*session_, authoPacketId_, packet, packetSize)) {
+            duplicates_.remember(header, now);
+            authoSize_ = 0;
+            outcome.check = ProcessResult::Accepted;
+            outcome.sessionEstablished = true;
+            return outcome;
+        }
+        if (authType == MessageType::AUTHA || authType == MessageType::AUTHREP ||
+            authType == MessageType::AUTHO) {
+            if (back == nullptr) { outcome.check = ProcessResult::SecurityFailed; return outcome; }
+            const bool repeated = duplicates_.contains(header, now);
+            if (repeated && authType != MessageType::AUTHO) {
+                outcome.check = ProcessResult::Repeated;
+                return outcome;
+            }
+            if (authType == MessageType::AUTHA) {
+                AuthA request{};
+                AuthRep reply{};
+                std::uint8_t body[AUTHREP_BODY_SIZE]{};
+                if (!readAuthA(packet + HEADER_SIZE, packetSize - HEADER_SIZE, request) ||
+                    !authentication_->respond(header.sourceId, request, reply) ||
+                    !writeAuthRep(reply, body, sizeof(body)) ||
+                    !makePlain(MessageType::AUTHREP, header.sourceId, body, sizeof(body), now, output[0])) {
+                    outcome.check = ProcessResult::SecurityFailed;
+                    return outcome;
+                }
+            } else if (authType == MessageType::AUTHREP) {
+                AuthRep reply{};
+                AuthO finish{};
+                std::uint8_t body[AUTHO_BODY_SIZE]{};
+                if (!readAuthRep(packet + HEADER_SIZE, packetSize - HEADER_SIZE, reply) ||
+                    !authentication_->finish(header.sourceId, reply, finish) ||
+                    !writeAuthO(finish, body, sizeof(body)) ||
+                    !makePlain(MessageType::AUTHO, header.sourceId, body, sizeof(body), now, output[0])) {
+                    outcome.check = ProcessResult::SecurityFailed;
+                    return outcome;
+                }
+                std::memcpy(authoBytes_, output[0].bytes, output[0].size);
+                authoSize_ = output[0].size;
+                PacketHeader sent{};
+                readHeader(output[0].bytes, output[0].size, sent);
+                authoPacketId_ = sent.packetId;
+            } else {
+                AuthO finish{};
+                if (!readAuthO(packet + HEADER_SIZE, packetSize - HEADER_SIZE, finish)) {
+                    outcome.check = ProcessResult::SecurityFailed;
+                    return outcome;
+                }
+                std::uint16_t id;
+                if (!ids_.allocate(now, id)) return outcome;
+                PacketHeader ack{};
+                ack.messageType = static_cast<std::uint8_t>(MessageType::ACK);
+                ack.networkId = networkId_;
+                ack.sourceId = nodeId_;
+                ack.destinationId = header.sourceId;
+                ack.nextHopId = back->nextHopId;
+                ack.currentSenderId = nodeId_;
+                ack.hopLimit = initialHopLimit_;
+                ack.packetId = id;
+                // The active session remembers AUTHO longer than the duplicate
+                // cache may retain its Packet ID. See architecture.md §4.3.1.
+                const bool confirmedBefore = authentication_->resendResponderConfirmation(
+                    *session_, header.sourceId, header.packetId, finish, ack,
+                    output[0].bytes, sizeof(output[0].bytes), output[0].size);
+                const bool ok = confirmedBefore || (!repeated &&
+                    authentication_->receiveFinish(header.sourceId, finish) &&
+                    authentication_->confirmResponder(*session_, ack, header.packetId,
+                        output[0].bytes, sizeof(output[0].bytes), output[0].size));
+                if (!ok) { outcome.check = ProcessResult::SecurityFailed; return outcome; }
+                outcome.sessionEstablished = !confirmedBefore;
+                if (confirmedBefore) {
+                    outcome.check = ProcessResult::Repeated;
+                    outcome.outgoingCount = 1;
+                    return outcome;
+                }
+            }
+            if (!repeated) duplicates_.remember(header, now);
+            outcome.check = repeated ? ProcessResult::Repeated : ProcessResult::Accepted;
+            outcome.outgoingCount = 1;
+            return outcome;
+        }
+    }
     std::size_t bodySize = 0;
     outcome.check = processReceivedPacket(packet, packetSize, networkId_, nodeId_, now,
         duplicates_, session_, verifyControl_, verifyContext_, header,
@@ -67,6 +373,25 @@ ReceiveOutcome Node::receive(const std::uint8_t* packet, std::size_t packetSize,
             outcome.hopAcknowledged = true;
         }
         return outcome;
+    }
+
+    if (type == MessageType::ACK && header.destinationId == nodeId_) {
+        if (outcome.check == ProcessResult::Accepted && awaitingDelivery_ &&
+            matchesDeliveryAck(deliveryHeader_, header, plaintext, bodySize)) {
+            awaitingDelivery_ = false;
+            outcome.deliveryAcknowledged = true;
+        }
+        return outcome;
+    }
+
+    if (type == MessageType::PONG && header.destinationId == nodeId_ &&
+        outcome.check == ProcessResult::Accepted) {
+        Pong pong{};
+        if (readPong(plaintext, bodySize, pong) && awaitingPong_ &&
+            header.sourceId == pingPeerId_ && pong.pingPacketId == pingPacketId_) {
+            awaitingPong_ = false;
+            outcome.pongReceived = true;
+        }
     }
 
     if (type == MessageType::RREQ) {
@@ -113,6 +438,16 @@ ReceiveOutcome Node::receive(const std::uint8_t* packet, std::size_t packetSize,
         plaintext, bodySize, alreadyForwarding);
     const bool local = header.destinationId == nodeId_;
     const bool broadcast = header.destinationId == 0xffff;
+    if (local && type == MessageType::PING && outcome.check == ProcessResult::Accepted) {
+        const RouteEntry* back = routes_.select(header.sourceId);
+        if (back != nullptr) {
+            std::uint8_t body[PONG_BODY_SIZE]{};
+            if (writePong({header.packetId}, body, sizeof(body)) &&
+                makeProtected(MessageType::PONG, header.sourceId, body, sizeof(body), now, output[1])) {
+                outcome.outgoingCount = 2;
+            }
+        }
+    }
     if (local && (type == MessageType::DATA || type == MessageType::DATAI)) {
         outcome.deliverData = actions.process;
         outcome.dataSize = actions.process && bodySize != 0 ? bodySize - 1 : 0;
@@ -164,7 +499,14 @@ ReceiveOutcome Node::receive(const std::uint8_t* packet, std::size_t packetSize,
     }
 
     if (actions.sendHack && makeHopAck(header, nodeId_, networkId_, ids_, now,
-        output[0].bytes, sizeof(output[0].bytes), output[0].size)) outcome.outgoingCount = 1;
+        output[0].bytes, sizeof(output[0].bytes), output[0].size)) {
+        if (outcome.outgoingCount == 0) outcome.outgoingCount = 1;
+    } else if (outcome.outgoingCount == 2) {
+        std::memcpy(output[0].bytes, output[1].bytes, output[1].size);
+        output[0].size = output[1].size;
+        output[1].size = 0;
+        outcome.outgoingCount = 1;
+    }
     return outcome;
 }
 

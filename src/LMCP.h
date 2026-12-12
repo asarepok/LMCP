@@ -1,6 +1,7 @@
 #pragma once
 
 #include "internal/Routing.h"
+#include "internal/Authentication.h"
 
 namespace lmcp {
 
@@ -17,6 +18,13 @@ struct ReceiveOutcome {
     bool deliverData;
     std::size_t dataSize;
     bool hopAcknowledged;
+    bool sessionEstablished;
+    bool deliveryAcknowledged;
+    bool pongReceived;
+};
+
+enum class SendError : std::uint8_t {
+    None, NoRoute, NoSession, TooLarge, Busy, NotReady, AuthenticationFailed, StorageFailed
 };
 
 // Return true only after the new value is stored for the next reboot.
@@ -34,18 +42,37 @@ public:
          std::uint32_t duplicateRetention, std::uint32_t retainedSequence,
          SaveSequence saveSequence, void* storageContext,
          Session* session = nullptr, VerifyControl verifyControl = nullptr,
-         void* verifyContext = nullptr);
+         void* verifyContext = nullptr, AuthenticationAttempt* authentication = nullptr,
+         IdentityStore* identities = nullptr, const std::uint8_t* rootPublicKey = nullptr,
+         IdentityRecord* ownIdentity = nullptr);
     Node(const Node&) = delete;
     Node& operator=(const Node&) = delete;
 
     bool start(std::uint32_t now, std::uint32_t packetIdReuseWait);
     RoutingTable& routes();
     std::uint32_t destinationSequence() const;
+    SendError lastSendError() const;
 
     // Saves the advanced sequence before returning a new RREQ. On save failure,
     // no packet is returned. The sender remembers its own RREQ. See §6.3.
     bool requestRoute(std::uint16_t destinationId, std::uint8_t hopLimit,
                       std::uint32_t now, OutgoingPacket& output);
+
+    // The caller sends the returned packet and chooses retry timing. See §4.2 and §4.3.1.
+    bool beginAuthentication(std::uint16_t peerId, std::uint32_t now, OutgoingPacket& output);
+    bool retryAuthenticationFinish(OutgoingPacket& output) const;
+    void cancelAuthentication();
+
+    // DATA uses hop ACKs; DATAI does not. Both may request a delivery ACK. See §5.6 and §7.1.
+    bool sendData(std::uint16_t destinationId, const std::uint8_t* data, std::size_t size,
+                  bool hopAcks, bool deliveryAck, std::uint32_t now, OutgoingPacket& output);
+    bool sendPing(std::uint16_t destinationId, std::uint32_t now, OutgoingPacket& output);
+    // Call when the application's wait ends. Delivery is then unknown, not failed. See §7.1.
+    bool abandonDeliveryWait();
+    bool abandonPingWait();
+    // The root signed record may be broadcast by any node. See §4.1.2 and §5.4.2.
+    bool broadcastIdentityUpdate(const IdentityRecord& record, std::uint32_t now,
+                                 OutgoingPacket& output);
 
     // Output slots and plaintext storage belong to the caller. DATA payload
     // starts at plaintext[1] when deliverData is true. See §3.4 and §7.1.
@@ -74,10 +101,30 @@ private:
     Session* session_;
     VerifyControl verifyControl_;
     void* verifyContext_;
+    AuthenticationAttempt* authentication_;
+    IdentityStore* identities_;
+    const std::uint8_t* rootPublicKey_;
+    IdentityRecord* ownIdentity_;
+    std::uint8_t authoBytes_[MAX_PACKET_SIZE];
+    std::size_t authoSize_;
+    std::uint16_t authoPacketId_;
+    PacketHeader deliveryHeader_;
+    bool awaitingDelivery_;
+    std::uint16_t pingPacketId_;
+    std::uint16_t pingPeerId_;
+    bool awaitingPong_;
     std::uint8_t pendingBytes_[MAX_PACKET_SIZE];
     PendingPacket pending_;
     PacketHeader pendingHeader_;
     bool hasPending_;
+    SendError lastSendError_;
+
+    bool makeProtected(MessageType type, std::uint16_t destinationId,
+                       const std::uint8_t* body, std::size_t bodySize,
+                       std::uint32_t now, OutgoingPacket& output);
+    bool makePlain(MessageType type, std::uint16_t destinationId,
+                   const std::uint8_t* body, std::size_t bodySize,
+                   std::uint32_t now, OutgoingPacket& output);
 };
 
 } // namespace lmcp

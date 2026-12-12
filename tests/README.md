@@ -9,6 +9,7 @@ Run the commands in this file from the LMCP project directory.
 - `identity_test.cpp` tests identity records and the identity directory.
 - `security_test.cpp` tests key exchange, signatures, encryption, and counters.
 - `integration/authentication_test.cpp` tests the full peer-authentication exchange and session retry flow.
+- `integration/node_exchange_test.cpp` sends real LMCP packets between two `Node` instances. It checks authentication, encrypted data, acknowledgements, health checks, role updates, and packet limits.
 - `integration/ns3/` contains the simulated radio network used by the integration test.
 - `integration/fixtures/` creates packet and authentication demonstration data using the LMCP library.
 - `integration/ns3/live_routing/` runs three live LMCP node instances over simulated radios.
@@ -37,6 +38,7 @@ The authentication exchange integration test can also be run directly:
 
 ```sh
 ./build/authentication_integration_test
+./build/node_exchange_integration_test
 ```
 
 ## Live simulation in Wireshark
