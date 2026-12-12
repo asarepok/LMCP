@@ -1,6 +1,7 @@
 #include "internal/Security.h"
 #include "internal/Messages.h"
 #include "internal/Authentication.h"
+#include "internal/PacketProcessor.h"
 #include "internal/monocypher/monocypher-ed25519.h"
 #include "mbedtls/hkdf.h"
 #include "mbedtls/md.h"
@@ -129,9 +130,6 @@ void test_authentication_exchange_prepares_matching_keys() {
     packet[packetSize - 1] ^= 1;
     TEST_ASSERT_TRUE(alice.confirmInitiator(aliceSession, 0x1234, packet, packetSize));
     TEST_ASSERT_TRUE(aliceSession.isActive());
-    TEST_ASSERT_TRUE(aliceSession.decrypt(packet, packetSize, result, sizeof(result), resultSize, counter)
-                     == lmcp::ProtectedPacketResult::Repeated);
-    TEST_ASSERT_EQUAL_UINT32(0, counter);
     TEST_ASSERT_TRUE(bobSession.encrypt(payload, sizeof(payload), packet, sizeof(packet), packetSize));
     TEST_ASSERT_TRUE(aliceSession.decrypt(packet, packetSize, result, sizeof(result), resultSize, counter)
                      == lmcp::ProtectedPacketResult::Accepted);
@@ -254,6 +252,52 @@ void test_authentication_exchange_prepares_matching_keys() {
                                                      packet, sizeof(packet), packetSize));
     TEST_ASSERT_TRUE(alice.confirmInitiator(aliceSession, 0x4567, packet, packetSize));
     TEST_ASSERT_FALSE(alice.confirmInitiator(aliceSession, 0x4567, firstAuthAck.data(), firstAuthAckSize));
+
+    lmcp::PacketIdAllocator ackIds;
+    TEST_ASSERT_TRUE(ackIds.start(0, 0));
+    lmcp::PacketHeader delivered{};
+    delivered.messageType = static_cast<std::uint8_t>(lmcp::MessageType::DATA);
+    delivered.networkId = 0x1234;
+    delivered.sourceId = 1;
+    delivered.destinationId = 2;
+    delivered.packetId = 0x3456;
+    TEST_ASSERT_TRUE(lmcp::makeDeliveryAck(delivered, 2, 1, 3, ackIds, 0,
+        bobSession, packet, sizeof(packet), packetSize));
+    lmcp::PacketHeader deliveryAck{};
+    TEST_ASSERT_TRUE(lmcp::readHeader(packet, packetSize, deliveryAck));
+    TEST_ASSERT_TRUE(aliceSession.decrypt(packet, packetSize, result, sizeof(result), resultSize, counter)
+                     == lmcp::ProtectedPacketResult::Accepted);
+    TEST_ASSERT_TRUE(lmcp::matchesDeliveryAck(delivered, deliveryAck, result, resultSize));
+
+    // A session tag cannot authorize a packet that names a different source node.
+    lmcp::DuplicateRecord receivedRecords[2]{};
+    lmcp::DuplicateCache receivedCache(receivedRecords, 2, 100);
+    lmcp::PacketHeader dataPacket{};
+    dataPacket.messageType = static_cast<std::uint8_t>(lmcp::MessageType::DATA);
+    dataPacket.networkId = 0x1234;
+    dataPacket.sourceId = 3;
+    dataPacket.destinationId = 1;
+    dataPacket.nextHopId = 1;
+    dataPacket.currentSenderId = 2;
+    dataPacket.hopLimit = 2;
+    dataPacket.packetId = 0x3457;
+    const std::uint8_t dataBody[] = {1, 0x42};
+    TEST_ASSERT_TRUE(lmcp::writeHeader(dataPacket, packet, sizeof(packet)));
+    TEST_ASSERT_TRUE(bobSession.encrypt(dataBody, sizeof(dataBody), packet, sizeof(packet), packetSize));
+    lmcp::PacketHeader checked{};
+    TEST_ASSERT_TRUE(lmcp::processReceivedPacket(packet, packetSize, 0x1234, 1, 1,
+        receivedCache, &aliceSession, nullptr, nullptr, checked, result, sizeof(result), resultSize)
+        == lmcp::ProcessResult::SecurityFailed);
+    TEST_ASSERT_FALSE(receivedCache.contains(dataPacket, 1));
+    dataPacket.sourceId = 2;
+    TEST_ASSERT_TRUE(lmcp::writeHeader(dataPacket, packet, sizeof(packet)));
+    TEST_ASSERT_TRUE(bobSession.encrypt(dataBody, sizeof(dataBody), packet, sizeof(packet), packetSize));
+    TEST_ASSERT_TRUE(lmcp::processReceivedPacket(packet, packetSize, 0x1234, 1, 2,
+        receivedCache, &aliceSession, nullptr, nullptr, checked, result, sizeof(result), resultSize)
+        == lmcp::ProcessResult::Accepted);
+    TEST_ASSERT_TRUE(lmcp::processReceivedPacket(packet, packetSize, 0x1234, 1, 3,
+        receivedCache, &aliceSession, nullptr, nullptr, checked, result, sizeof(result), resultSize)
+        == lmcp::ProcessResult::Repeated);
 
     TEST_ASSERT_TRUE(aliceSession.setExpiry(100));
     TEST_ASSERT_FALSE(aliceSession.expireIfDue(99));

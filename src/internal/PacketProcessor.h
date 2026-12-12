@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Packet.h"
+#include "Security.h"
 
 namespace lmcp {
 
@@ -61,5 +62,70 @@ private:
 ReceiveCheckResult checkReceivedPacket(const std::uint8_t* packet, std::size_t packetSize,
                                        std::uint16_t networkId, std::uint16_t nodeId,
                                        PacketHeader& header);
+
+enum class ProcessResult : std::uint8_t {
+    Accepted, Repeated, InvalidPacket, WrongNextHop, SecurityFailed, TooOld, MissingSession
+};
+
+// The message handler checks signatures and identity records for the visible
+// control messages that require them. See architecture.md §4.2 and §5.
+using VerifyControl = bool (*)(void* context, const PacketHeader& header,
+                               const std::uint8_t* packet, std::size_t packetSize);
+
+// Applies the receive checks in architecture.md §3.4. The caller handles the
+// message and any repeat ACK or forwarding rule after this function returns.
+// A relay checks only the visible header of transit packets; only their
+// destination can check the session tag or authentication transcript.
+ProcessResult processReceivedPacket(const std::uint8_t* packet, std::size_t packetSize,
+                                    std::uint16_t networkId, std::uint16_t nodeId,
+                                    std::uint32_t currentTime, DuplicateCache& duplicates,
+                                    Session* session, VerifyControl verifyControl, void* context,
+                                    PacketHeader& header, std::uint8_t* body,
+                                    std::size_t bodyCapacity, std::size_t& bodySize);
+
+struct PacketActions {
+    bool process;
+    bool forward;
+    bool sendHack;
+    bool sendAck;
+};
+
+// Decides what to do after processReceivedPacket() accepts a packet.
+// The sender still needs a route and a new Packet ID for each ACK. A relay
+// sends HACK only when it can accept the packet for forwarding. See architecture.md §5.3 and §7.1.
+PacketActions packetActions(ProcessResult result, const PacketHeader& header,
+                            std::uint16_t nodeId, const std::uint8_t* body,
+                            std::size_t bodySize, bool alreadyForwarding);
+
+// Build the direct, unprotected hop acknowledgement in architecture.md §5.3.2.
+bool makeHopAck(const PacketHeader& received, std::uint16_t ownId,
+                std::uint16_t networkId, PacketIdAllocator& ids, std::uint32_t now,
+                std::uint8_t* output, std::size_t capacity, std::size_t& outputSize);
+
+// Build a protected delivery acknowledgement. nextHop comes from routing.
+// See architecture.md §5.3.1 and §7.1.
+bool makeDeliveryAck(const PacketHeader& received, std::uint16_t ownId,
+                     std::uint16_t nextHop, std::uint8_t hopLimit,
+                     PacketIdAllocator& ids, std::uint32_t now, Session& session,
+                     std::uint8_t* output, std::size_t capacity, std::size_t& outputSize);
+
+// Match only after the received packet has passed its required security checks.
+bool matchesHopAck(const PacketHeader& sent, std::uint16_t expectedNextHop,
+                    const PacketHeader& reply, const std::uint8_t* body, std::size_t size);
+bool matchesDeliveryAck(const PacketHeader& sent, const PacketHeader& reply,
+                         const std::uint8_t* body, std::size_t size);
+
+// Stores one complete packet so a retry keeps its ID, counter and tag. See §3.1 and §7.1.
+class PendingPacket {
+public:
+    PendingPacket(std::uint8_t* storage, std::size_t capacity);
+    bool store(const std::uint8_t* packet, std::size_t size);
+    bool copy(std::uint8_t* output, std::size_t capacity, std::size_t& size) const;
+    void clear();
+private:
+    std::uint8_t* storage_;
+    std::size_t capacity_;
+    std::size_t size_;
+};
 
 } // namespace lmcp

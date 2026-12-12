@@ -81,6 +81,9 @@ public:
     const std::uint8_t (&initiatorToResponderKey() const)[SESSION_KEY_SIZE];
     const std::uint8_t (&responderToInitiatorKey() const)[SESSION_KEY_SIZE];
     const std::uint8_t (&sessionValue() const)[SESSION_VALUE_SIZE];
+    std::uint16_t networkId() const;
+    std::uint16_t initiatorId() const;
+    std::uint16_t responderId() const;
     // Moves a ready candidate into destination and clears this set.
     bool moveTo(SessionKeys& destination);
 
@@ -88,6 +91,9 @@ private:
     std::uint8_t initiatorKey_[SESSION_KEY_SIZE];
     std::uint8_t responderKey_[SESSION_KEY_SIZE];
     std::uint8_t value_[SESSION_VALUE_SIZE];
+    std::uint16_t networkId_;
+    std::uint16_t initiatorId_;
+    std::uint16_t responderId_;
     bool ready_;
 };
 
@@ -151,13 +157,15 @@ private:
 };
 
 enum class ProtectedPacketResult : std::uint8_t { Accepted, Repeated, TooOld, Invalid, Unavailable };
+using PlaintextValidator = bool (*)(const std::uint8_t* body, std::size_t size);
 
 // Repeated packets are authenticated again; callers must not deliver them twice.
 // Failed, too-old, or unavailable packets leave body, bodySize, and counter unchanged.
 ProtectedPacketResult decryptTrackedPacket(
     const std::uint8_t (&key)[SESSION_KEY_SIZE], const std::uint8_t (&sessionValue)[SESSION_VALUE_SIZE],
     CounterWindow& window, const std::uint8_t* packet, std::size_t packetSize,
-    std::uint8_t* body, std::size_t capacity, std::size_t& bodySize, std::uint32_t& counter);
+    std::uint8_t* body, std::size_t capacity, std::size_t& bodySize, std::uint32_t& counter,
+    PlaintextValidator validate = nullptr);
 
 // One active session with its send counter and received-counter window. See §4.3.1.
 class Session {
@@ -170,6 +178,8 @@ public:
     bool activate(SessionKeys& candidate, bool isInitiator);
     void clear();
     bool isActive() const;
+    // Check the source and destination against the identities that made these keys.
+    bool matchesPeer(std::uint16_t networkId, std::uint16_t ownId, std::uint16_t peerId) const;
     // The node supplies the expiry time and calls expireIfDue(). See architecture.md §4.3.1.
     bool setExpiry(std::uint32_t expiryTime);
     bool expireIfDue(std::uint32_t currentTime);
@@ -179,7 +189,8 @@ public:
                  std::uint8_t* packet, std::size_t capacity, std::size_t& packetSize);
     ProtectedPacketResult decrypt(const std::uint8_t* packet, std::size_t packetSize,
                                   std::uint8_t* body, std::size_t capacity,
-                                  std::size_t& bodySize, std::uint32_t& counter);
+                                  std::size_t& bodySize, std::uint32_t& counter,
+                                  PlaintextValidator validate = nullptr);
 
     // Keep the completed AUTHO receipt with this active session so a repeated
     // AUTHO can receive another ACK. See architecture.md §4.3.1.

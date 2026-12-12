@@ -162,7 +162,8 @@ bool decryptPacket(const std::uint8_t (&key)[SESSION_KEY_SIZE],
 ProtectedPacketResult decryptTrackedPacket(
     const std::uint8_t (&key)[SESSION_KEY_SIZE], const std::uint8_t (&sessionValue)[SESSION_VALUE_SIZE],
     CounterWindow& window, const std::uint8_t* packet, std::size_t packetSize,
-    std::uint8_t* body, std::size_t capacity, std::size_t& bodySize, std::uint32_t& counter) {
+    std::uint8_t* body, std::size_t capacity, std::size_t& bodySize, std::uint32_t& counter,
+    PlaintextValidator validate) {
     if (!window.isAvailable()) return ProtectedPacketResult::Unavailable;
     constexpr std::size_t overhead = HEADER_SIZE + ENCRYPTION_COUNTER_SIZE + AUTHENTICATION_TAG_SIZE;
     if (packet == nullptr || packetSize < overhead || packetSize > MAX_PACKET_SIZE) return ProtectedPacketResult::Invalid;
@@ -176,6 +177,10 @@ ProtectedPacketResult decryptTrackedPacket(
         return ProtectedPacketResult::Invalid;
     }
     decodedSize = length;
+    if (validate != nullptr && !validate(plain, decodedSize)) {
+        crypto_wipe(plain, sizeof(plain));
+        return ProtectedPacketResult::Invalid;
+    }
     const ReceivedCounter status = window.recordAuthenticated(decodedCounter);
     if (status == ReceivedCounter::TooOld || status == ReceivedCounter::Unavailable) {
         crypto_wipe(plain, sizeof(plain));
@@ -240,7 +245,8 @@ bool TemporaryKeyPair::sharedSecret(const std::uint8_t (&peerPublicKey)[X25519_K
     return true;
 }
 
-SessionKeys::SessionKeys() : initiatorKey_{}, responderKey_{}, value_{}, ready_(false) {}
+SessionKeys::SessionKeys() : initiatorKey_{}, responderKey_{}, value_{},
+    networkId_(0), initiatorId_(0), responderId_(0), ready_(false) {}
 
 SessionKeys::~SessionKeys() { clear(); }
 
@@ -248,6 +254,7 @@ void SessionKeys::clear() {
     crypto_wipe(initiatorKey_, sizeof(initiatorKey_));
     crypto_wipe(responderKey_, sizeof(responderKey_));
     crypto_wipe(value_, sizeof(value_));
+    networkId_ = initiatorId_ = responderId_ = 0;
     ready_ = false;
 }
 
@@ -256,6 +263,9 @@ bool SessionKeys::isReady() const { return ready_; }
 const std::uint8_t (&SessionKeys::initiatorToResponderKey() const)[SESSION_KEY_SIZE] { return initiatorKey_; }
 const std::uint8_t (&SessionKeys::responderToInitiatorKey() const)[SESSION_KEY_SIZE] { return responderKey_; }
 const std::uint8_t (&SessionKeys::sessionValue() const)[SESSION_VALUE_SIZE] { return value_; }
+std::uint16_t SessionKeys::networkId() const { return networkId_; }
+std::uint16_t SessionKeys::initiatorId() const { return initiatorId_; }
+std::uint16_t SessionKeys::responderId() const { return responderId_; }
 
 bool SessionKeys::moveTo(SessionKeys& destination) {
     if (!ready_ || &destination == this) return false;
@@ -263,6 +273,9 @@ bool SessionKeys::moveTo(SessionKeys& destination) {
     std::memcpy(destination.initiatorKey_, initiatorKey_, sizeof(initiatorKey_));
     std::memcpy(destination.responderKey_, responderKey_, sizeof(responderKey_));
     std::memcpy(destination.value_, value_, sizeof(value_));
+    destination.networkId_ = networkId_;
+    destination.initiatorId_ = initiatorId_;
+    destination.responderId_ = responderId_;
     destination.ready_ = true;
     clear();
     return true;
@@ -293,6 +306,9 @@ bool SessionKeys::derive(const TemporaryKeyPair& ownKey, const std::uint8_t (&pe
         std::memcpy(initiatorKey_, output, SESSION_KEY_SIZE);
         std::memcpy(responderKey_, output + SESSION_KEY_SIZE, SESSION_KEY_SIZE);
         std::memcpy(value_, output + 2 * SESSION_KEY_SIZE, SESSION_VALUE_SIZE);
+        networkId_ = networkId;
+        initiatorId_ = initiatorId;
+        responderId_ = responderId;
         ready_ = true;
     }
     crypto_wipe(output, sizeof(output));
@@ -451,6 +467,13 @@ void Session::clear() {
 
 bool Session::isActive() const { return keys_.isReady(); }
 
+bool Session::matchesPeer(std::uint16_t networkId, std::uint16_t ownId,
+                          std::uint16_t peerId) const {
+    return isActive() && keys_.networkId() == networkId &&
+        ((isInitiator_ && keys_.initiatorId() == ownId && keys_.responderId() == peerId) ||
+         (!isInitiator_ && keys_.responderId() == ownId && keys_.initiatorId() == peerId));
+}
+
 bool Session::setExpiry(std::uint32_t expiryTime) {
     if (!isActive()) return false;
     expiryTime_ = expiryTime;
@@ -475,10 +498,12 @@ bool Session::encrypt(const std::uint8_t* body, std::size_t bodySize,
 
 ProtectedPacketResult Session::decrypt(const std::uint8_t* packet, std::size_t packetSize,
                                        std::uint8_t* body, std::size_t capacity,
-                                       std::size_t& bodySize, std::uint32_t& counter) {
+                                       std::size_t& bodySize, std::uint32_t& counter,
+                                       PlaintextValidator validate) {
     if (!isActive()) return ProtectedPacketResult::Unavailable;
     const auto& key = isInitiator_ ? keys_.responderToInitiatorKey() : keys_.initiatorToResponderKey();
-    return decryptTrackedPacket(key, keys_.sessionValue(), received_, packet, packetSize, body, capacity, bodySize, counter);
+    return decryptTrackedPacket(key, keys_.sessionValue(), received_, packet, packetSize,
+                                body, capacity, bodySize, counter, validate);
 }
 
 bool Session::rememberAuthenticationFinish(std::uint16_t peerId, std::uint16_t packetId,

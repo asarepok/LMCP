@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstdint>
+#include <cstring>
 
 namespace {
 
@@ -161,6 +162,162 @@ void test_packet_id_allocator_waits_after_restart_and_wrap() {
     TEST_ASSERT_TRUE(clockWrap.allocate(6, packetId));
 }
 
+bool rejectControl(void*, const lmcp::PacketHeader&, const std::uint8_t*, std::size_t) {
+    return false;
+}
+
+bool validFlags(const std::uint8_t* body, std::size_t size) {
+    lmcp::Data data{};
+    return lmcp::readData(body, size, data);
+}
+
+void test_invalid_authenticated_flags_leave_replay_window_unchanged() {
+    const std::uint8_t key[16]{}, value[8]{};
+    std::uint8_t storage[4]{};
+    lmcp::CounterWindow window(storage, sizeof(storage));
+    auto headerBytes = makeData(1, 30, 3);
+    std::uint8_t packet[64]{};
+    std::memcpy(packet, headerBytes.data(), lmcp::HEADER_SIZE);
+    const std::uint8_t invalidBody[] = {2};
+    std::size_t packetSize = 0, plainSize = 0;
+    std::uint32_t counter = 99;
+    std::uint8_t plain[4]{};
+    TEST_ASSERT_TRUE(lmcp::encryptPacket(key, value, 0, invalidBody, 1,
+                                        packet, sizeof(packet), packetSize));
+    TEST_ASSERT_TRUE(lmcp::decryptTrackedPacket(key, value, window, packet, packetSize,
+        plain, sizeof(plain), plainSize, counter, validFlags) == lmcp::ProtectedPacketResult::Invalid);
+    const std::uint8_t validBody[] = {1};
+    TEST_ASSERT_TRUE(lmcp::encryptPacket(key, value, 0, validBody, 1,
+                                        packet, sizeof(packet), packetSize));
+    TEST_ASSERT_TRUE(lmcp::decryptTrackedPacket(key, value, window, packet, packetSize,
+        plain, sizeof(plain), plainSize, counter, validFlags) == lmcp::ProtectedPacketResult::Accepted);
+}
+
+void test_processing_checks_security_before_duplicates() {
+    lmcp::DuplicateRecord records[2]{};
+    lmcp::DuplicateCache cache(records, 2, 100);
+    lmcp::PacketHeader header{};
+    std::uint8_t body[8]{};
+    std::size_t bodySize = 99;
+    auto request = makeRequest(1, 7, 0xffff);
+    TEST_ASSERT_TRUE(lmcp::processReceivedPacket(request.data(), request.size(), 0x1234, 2, 1,
+        cache, nullptr, nullptr, nullptr, header, body, sizeof(body), bodySize) == lmcp::ProcessResult::Accepted);
+    TEST_ASSERT_TRUE(cache.contains(header, 1));
+    TEST_ASSERT_TRUE(lmcp::processReceivedPacket(request.data(), request.size(), 0x1234, 2, 2,
+        cache, nullptr, nullptr, nullptr, header, body, sizeof(body), bodySize) == lmcp::ProcessResult::Repeated);
+    // AUTHA has a larger fixed body; a correctly sized packet reaches the control verifier.
+    std::array<std::uint8_t, 134> authPacket{};
+    lmcp::PacketHeader authHeader = header;
+    authHeader.messageType = static_cast<std::uint8_t>(lmcp::MessageType::AUTHA);
+    authHeader.destinationId = 2;
+    authHeader.nextHopId = 2;
+    authHeader.packetId = 7;
+    TEST_ASSERT_TRUE(lmcp::writeHeader(authHeader, authPacket.data(), authPacket.size()));
+    TEST_ASSERT_TRUE(lmcp::processReceivedPacket(authPacket.data(), authPacket.size(), 0x1234, 2, 3,
+        cache, nullptr, rejectControl, nullptr, header, body, sizeof(body), bodySize)
+        == lmcp::ProcessResult::SecurityFailed);
+    TEST_ASSERT_TRUE(cache.contains(authHeader, 3));
+    auto transitAuth = authPacket;
+    transitAuth[8] = 0;
+    transitAuth[9] = 2;
+    transitAuth[6] = 0;
+    transitAuth[7] = 3;
+    transitAuth[14] = 8;
+    TEST_ASSERT_TRUE(lmcp::processReceivedPacket(transitAuth.data(), transitAuth.size(), 0x1234, 2, 3,
+        cache, nullptr, nullptr, nullptr, header, body, sizeof(body), bodySize)
+        == lmcp::ProcessResult::Accepted);
+    auto encrypted = makeData(1, 9, 2);
+    TEST_ASSERT_TRUE(lmcp::processReceivedPacket(encrypted.data(), encrypted.size(), 0x1234, 3, 3,
+        cache, nullptr, nullptr, nullptr, header, body, sizeof(body), bodySize)
+        == lmcp::ProcessResult::WrongNextHop);
+    TEST_ASSERT_TRUE(lmcp::processReceivedPacket(encrypted.data(), encrypted.size(), 0x1234, 2, 3,
+        cache, nullptr, nullptr, nullptr, header, body, sizeof(body), bodySize)
+        == lmcp::ProcessResult::Accepted);
+    TEST_ASSERT_TRUE(cache.contains(header, 3));
+    auto localEncrypted = makeData(1, 10, 3);
+    TEST_ASSERT_TRUE(lmcp::processReceivedPacket(localEncrypted.data(), localEncrypted.size(), 0x1234, 3, 4,
+        cache, nullptr, nullptr, nullptr, header, body, sizeof(body), bodySize)
+        == lmcp::ProcessResult::MissingSession);
+    lmcp::PacketHeader missingHeader{};
+    TEST_ASSERT_TRUE(lmcp::readHeader(localEncrypted.data(), localEncrypted.size(), missingHeader));
+    TEST_ASSERT_FALSE(cache.contains(missingHeader, 4));
+    std::array<std::uint8_t, 33> broadcastAck{};
+    lmcp::PacketHeader ackHeader = missingHeader;
+    ackHeader.messageType = static_cast<std::uint8_t>(lmcp::MessageType::ACK);
+    ackHeader.destinationId = 0xffff;
+    ackHeader.nextHopId = 0xffff;
+    ackHeader.packetId = 11;
+    TEST_ASSERT_TRUE(lmcp::writeHeader(ackHeader, broadcastAck.data(), broadcastAck.size()));
+    TEST_ASSERT_TRUE(lmcp::processReceivedPacket(broadcastAck.data(), broadcastAck.size(), 0x1234, 3, 4,
+        cache, nullptr, nullptr, nullptr, header, body, sizeof(body), bodySize)
+        == lmcp::ProcessResult::InvalidPacket);
+    TEST_ASSERT_FALSE(cache.contains(ackHeader, 4));
+}
+
+void test_repeated_data_actions() {
+    lmcp::PacketHeader header{};
+    header.messageType = static_cast<std::uint8_t>(lmcp::MessageType::DATA);
+    header.destinationId = 3;
+    const std::uint8_t requested[] = {1, 42};
+    auto first = lmcp::packetActions(lmcp::ProcessResult::Accepted, header, 3,
+                                     requested, sizeof(requested), false);
+    TEST_ASSERT_TRUE(first.process);
+    TEST_ASSERT_TRUE(first.sendAck);
+    TEST_ASSERT_TRUE(first.sendHack);
+    auto repeat = lmcp::packetActions(lmcp::ProcessResult::Repeated, header, 3,
+                                      requested, sizeof(requested), false);
+    TEST_ASSERT_FALSE(repeat.process);
+    TEST_ASSERT_TRUE(repeat.sendAck);
+    TEST_ASSERT_TRUE(repeat.sendHack);
+    header.messageType = static_cast<std::uint8_t>(lmcp::MessageType::DATAI);
+    repeat = lmcp::packetActions(lmcp::ProcessResult::Repeated, header, 3,
+                                 requested, sizeof(requested), false);
+    TEST_ASSERT_TRUE(repeat.sendAck);
+    TEST_ASSERT_FALSE(repeat.sendHack);
+    header.messageType = static_cast<std::uint8_t>(lmcp::MessageType::DATA);
+    repeat = lmcp::packetActions(lmcp::ProcessResult::Repeated, header, 2,
+                                 nullptr, 0, false);
+    TEST_ASSERT_TRUE(repeat.forward);
+    TEST_ASSERT_TRUE(repeat.sendHack);
+    repeat = lmcp::packetActions(lmcp::ProcessResult::Repeated, header, 2,
+                                 nullptr, 0, true);
+    TEST_ASSERT_FALSE(repeat.forward);
+    header.messageType = static_cast<std::uint8_t>(lmcp::MessageType::RREP);
+    repeat = lmcp::packetActions(lmcp::ProcessResult::Repeated, header, 2,
+                                 nullptr, 0, false);
+    TEST_ASSERT_FALSE(repeat.forward);
+    TEST_ASSERT_TRUE(repeat.sendHack);
+    first = lmcp::packetActions(lmcp::ProcessResult::Accepted, header, 2,
+                                nullptr, 0, false);
+    TEST_ASSERT_TRUE(first.process);
+    TEST_ASSERT_TRUE(first.forward);
+}
+
+void test_hop_ack_and_exact_retry() {
+    auto bytes = makeData(1, 42, 2);
+    lmcp::PacketHeader sent{};
+    TEST_ASSERT_TRUE(lmcp::readHeader(bytes.data(), bytes.size(), sent));
+    lmcp::PacketIdAllocator ids;
+    TEST_ASSERT_TRUE(ids.start(0, 0));
+    std::uint8_t ack[19]{};
+    std::size_t ackSize = 0;
+    TEST_ASSERT_TRUE(lmcp::makeHopAck(sent, 2, 0x1234, ids, 0, ack, sizeof(ack), ackSize));
+    TEST_ASSERT_EQUAL_UINT(19, ackSize);
+    lmcp::PacketHeader reply{};
+    TEST_ASSERT_TRUE(lmcp::readHeader(ack, ackSize, reply));
+    TEST_ASSERT_TRUE(lmcp::matchesHopAck(sent, 2, reply, ack + 15, 4));
+    TEST_ASSERT_FALSE(lmcp::matchesHopAck(sent, 3, reply, ack + 15, 4));
+    ack[18] ^= 1;
+    TEST_ASSERT_FALSE(lmcp::matchesHopAck(sent, 2, reply, ack + 15, 4));
+    std::uint8_t saved[32]{}, retry[32]{};
+    lmcp::PendingPacket pending(saved, sizeof(saved));
+    TEST_ASSERT_TRUE(pending.store(bytes.data(), bytes.size()));
+    std::size_t retrySize = 0;
+    TEST_ASSERT_TRUE(pending.copy(retry, sizeof(retry), retrySize));
+    TEST_ASSERT_EQUAL_UINT(bytes.size(), retrySize);
+    TEST_ASSERT_EQUAL_MEMORY(bytes.data(), retry, retrySize);
+}
+
 } // namespace
 
 void setUp() {}
@@ -172,5 +329,9 @@ int main() {
     RUN_TEST(test_duplicate_cache_replaces_oldest_fixed_entry);
     RUN_TEST(test_expired_slot_does_not_evict_fresh_duplicate);
     RUN_TEST(test_packet_id_allocator_waits_after_restart_and_wrap);
+    RUN_TEST(test_processing_checks_security_before_duplicates);
+    RUN_TEST(test_repeated_data_actions);
+    RUN_TEST(test_hop_ack_and_exact_retry);
+    RUN_TEST(test_invalid_authenticated_flags_leave_replay_window_unchanged);
     return UNITY_END();
 }
