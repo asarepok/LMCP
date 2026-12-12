@@ -255,6 +255,12 @@ void test_authentication_exchange_prepares_matching_keys() {
     TEST_ASSERT_TRUE(alice.confirmInitiator(aliceSession, 0x4567, packet, packetSize));
     TEST_ASSERT_FALSE(alice.confirmInitiator(aliceSession, 0x4567, firstAuthAck.data(), firstAuthAckSize));
 
+    TEST_ASSERT_TRUE(aliceSession.setExpiry(100));
+    TEST_ASSERT_FALSE(aliceSession.expireIfDue(99));
+    TEST_ASSERT_TRUE(aliceSession.isActive());
+    TEST_ASSERT_TRUE(aliceSession.expireIfDue(100));
+    TEST_ASSERT_FALSE(aliceSession.isActive());
+
     aliceRandom.fail = true;
     TEST_ASSERT_FALSE(alice.start(2, start));
     TEST_ASSERT_FALSE(alice.candidateKeys().isReady());

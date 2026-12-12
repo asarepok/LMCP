@@ -170,6 +170,9 @@ public:
     bool activate(SessionKeys& candidate, bool isInitiator);
     void clear();
     bool isActive() const;
+    // The node supplies the expiry time and calls expireIfDue(). See architecture.md §4.3.1.
+    bool setExpiry(std::uint32_t expiryTime);
+    bool expireIfDue(std::uint32_t currentTime);
     // New packets use new counters, including when an encryption attempt fails.
     // Retransmit the original encrypted packet unchanged.
     bool encrypt(const std::uint8_t* body, std::size_t bodySize,
@@ -197,6 +200,8 @@ private:
     std::uint16_t authenticationPeerId_;
     std::uint16_t authenticationPacketId_;
     bool hasAuthenticationFinish_;
+    std::uint32_t expiryTime_;
+    bool hasExpiry_;
 };
 
 // The fields of a node's identity record. See architecture.md §4.1.1.

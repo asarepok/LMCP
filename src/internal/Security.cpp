@@ -404,7 +404,7 @@ IdentityResult IdentityStore::accept(const IdentityRecord& record, const std::ui
 Session::Session(std::uint8_t* receivedStorage, std::size_t receivedStorageSize)
     : received_(receivedStorage, receivedStorageSize), sendCounter_(), isInitiator_(false),
       authenticationFinish_{}, authenticationPeerId_(0), authenticationPacketId_(0),
-      hasAuthenticationFinish_(false) {}
+      hasAuthenticationFinish_(false), expiryTime_(0), hasExpiry_(false) {}
 
 bool Session::activate(SessionKeys& candidate, bool isInitiator) {
     if (!candidate.isReady() || !received_.isAvailable()) return false;
@@ -421,6 +421,7 @@ bool Session::activate(SessionKeys& candidate, bool isInitiator) {
     authenticationPeerId_ = 0;
     authenticationPacketId_ = 0;
     hasAuthenticationFinish_ = false;
+    hasExpiry_ = false;
     return true;
 }
 
@@ -444,9 +445,24 @@ void Session::clear() {
     authenticationPeerId_ = 0;
     authenticationPacketId_ = 0;
     hasAuthenticationFinish_ = false;
+    expiryTime_ = 0;
+    hasExpiry_ = false;
 }
 
 bool Session::isActive() const { return keys_.isReady(); }
+
+bool Session::setExpiry(std::uint32_t expiryTime) {
+    if (!isActive()) return false;
+    expiryTime_ = expiryTime;
+    hasExpiry_ = true;
+    return true;
+}
+
+bool Session::expireIfDue(std::uint32_t currentTime) {
+    if (!isActive() || !hasExpiry_ || static_cast<std::int32_t>(currentTime - expiryTime_) < 0) return false;
+    clear();
+    return true;
+}
 
 bool Session::encrypt(const std::uint8_t* body, std::size_t bodySize,
                       std::uint8_t* packet, std::size_t capacity, std::size_t& packetSize) {
