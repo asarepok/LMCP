@@ -25,6 +25,8 @@ public:
 
     // Candidate keys are not an active session. Confirmation is handled separately.
     const SessionKeys& candidateKeys() const;
+    // Transfer once only after the caller has completed the required confirmation.
+    bool takeCandidate(SessionKeys& destination);
 
 private:
     enum class Phase : std::uint8_t { Idle, WaitingReply, WaitingFinish, Candidate };

@@ -47,6 +47,18 @@ void AuthenticationAttempt::cancel() {
 
 const SessionKeys& AuthenticationAttempt::candidateKeys() const { return candidate_; }
 
+bool AuthenticationAttempt::takeCandidate(SessionKeys& destination) {
+    if (phase_ != Phase::Candidate || !candidate_.isReady()) return false;
+    const KnownIdentity* known = identities_.find(peerId_);
+    if (known == nullptr || peerIdentity_.recordVersion < known->recordVersion) {
+        cancel();
+        return false;
+    }
+    if (!candidate_.moveTo(destination)) return false;
+    cancel();
+    return true;
+}
+
 bool AuthenticationAttempt::start(std::uint16_t peerId, AuthA& message) {
     if (phase_ != Phase::Idle || peerId == provisionedIdentity_.nodeId) return false;
     identity_ = provisionedIdentity_;

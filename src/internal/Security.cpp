@@ -13,6 +13,8 @@ namespace lmcp {
 
 SendCounter::SendCounter(std::uint32_t first) : next_(first), exhausted_(false) {}
 
+void SendCounter::resetForNewSession() { next_ = 0; exhausted_ = false; }
+
 bool SendCounter::take(std::uint32_t& counter) {
     if (exhausted_) return false;
     counter = next_;
@@ -255,6 +257,17 @@ const std::uint8_t (&SessionKeys::initiatorToResponderKey() const)[SESSION_KEY_S
 const std::uint8_t (&SessionKeys::responderToInitiatorKey() const)[SESSION_KEY_SIZE] { return responderKey_; }
 const std::uint8_t (&SessionKeys::sessionValue() const)[SESSION_VALUE_SIZE] { return value_; }
 
+bool SessionKeys::moveTo(SessionKeys& destination) {
+    if (!ready_ || &destination == this) return false;
+    destination.clear();
+    std::memcpy(destination.initiatorKey_, initiatorKey_, sizeof(initiatorKey_));
+    std::memcpy(destination.responderKey_, responderKey_, sizeof(responderKey_));
+    std::memcpy(destination.value_, value_, sizeof(value_));
+    destination.ready_ = true;
+    clear();
+    return true;
+}
+
 bool SessionKeys::derive(const TemporaryKeyPair& ownKey, const std::uint8_t (&peerPublicKey)[X25519_KEY_SIZE],
                          const std::uint8_t (&initiatorChallenge)[AUTH_CHALLENGE_SIZE],
                          const std::uint8_t (&responderChallenge)[AUTH_CHALLENGE_SIZE],
@@ -386,6 +399,49 @@ IdentityResult IdentityStore::accept(const IdentityRecord& record, const std::ui
     if (count_ == capacity_) return IdentityResult::Full;
     entries_[count_++] = {record.nodeId, record.recordVersion, record.roles};
     return IdentityResult::Accepted;
+}
+
+Session::Session(std::uint8_t* receivedStorage, std::size_t receivedStorageSize)
+    : received_(receivedStorage, receivedStorageSize), sendCounter_(), isInitiator_(false) {}
+
+bool Session::activate(SessionKeys& candidate, bool isInitiator) {
+    if (!candidate.isReady() || !received_.isAvailable()) return false;
+    // Reusing a session's keys would reuse its encryption counters.
+    if (keys_.isReady() &&
+        crypto_verify16(keys_.initiatorToResponderKey(), candidate.initiatorToResponderKey()) == 0 &&
+        crypto_verify16(keys_.responderToInitiatorKey(), candidate.responderToInitiatorKey()) == 0 &&
+        std::memcmp(keys_.sessionValue(), candidate.sessionValue(), SESSION_VALUE_SIZE) == 0) return false;
+    if (!candidate.moveTo(keys_)) return false;
+    received_.clear();
+    sendCounter_.resetForNewSession();
+    isInitiator_ = isInitiator;
+    return true;
+}
+
+void Session::clear() {
+    keys_.clear();
+    received_.clear();
+    sendCounter_.resetForNewSession();
+    isInitiator_ = false;
+}
+
+bool Session::isActive() const { return keys_.isReady(); }
+
+bool Session::encrypt(const std::uint8_t* body, std::size_t bodySize,
+                      std::uint8_t* packet, std::size_t capacity, std::size_t& packetSize) {
+    if (!isActive()) return false;
+    const auto& key = isInitiator_ ? keys_.initiatorToResponderKey() : keys_.responderToInitiatorKey();
+    std::uint32_t counter;
+    if (!sendCounter_.take(counter)) return false;
+    return encryptPacket(key, keys_.sessionValue(), counter, body, bodySize, packet, capacity, packetSize);
+}
+
+ProtectedPacketResult Session::decrypt(const std::uint8_t* packet, std::size_t packetSize,
+                                       std::uint8_t* body, std::size_t capacity,
+                                       std::size_t& bodySize, std::uint32_t& counter) {
+    if (!isActive()) return ProtectedPacketResult::Unavailable;
+    const auto& key = isInitiator_ ? keys_.responderToInitiatorKey() : keys_.initiatorToResponderKey();
+    return decryptTrackedPacket(key, keys_.sessionValue(), received_, packet, packetSize, body, capacity, bodySize, counter);
 }
 
 } // namespace lmcp

@@ -79,6 +79,8 @@ public:
     const std::uint8_t (&initiatorToResponderKey() const)[SESSION_KEY_SIZE];
     const std::uint8_t (&responderToInitiatorKey() const)[SESSION_KEY_SIZE];
     const std::uint8_t (&sessionValue() const)[SESSION_VALUE_SIZE];
+    // Moves a ready candidate into destination and clears this set.
+    bool moveTo(SessionKeys& destination);
 
 private:
     std::uint8_t initiatorKey_[SESSION_KEY_SIZE];
@@ -118,6 +120,8 @@ public:
     bool take(std::uint32_t& counter);
 
 private:
+    friend class Session;
+    void resetForNewSession();
     std::uint32_t next_;
     bool exhausted_;
 };
@@ -152,6 +156,32 @@ ProtectedPacketResult decryptTrackedPacket(
     const std::uint8_t (&key)[SESSION_KEY_SIZE], const std::uint8_t (&sessionValue)[SESSION_VALUE_SIZE],
     CounterWindow& window, const std::uint8_t* packet, std::size_t packetSize,
     std::uint8_t* body, std::size_t capacity, std::size_t& bodySize, std::uint32_t& counter);
+
+// One active session with its send counter and received-counter window. See §4.3.1.
+class Session {
+public:
+    Session(std::uint8_t* receivedStorage, std::size_t receivedStorageSize);
+    Session(const Session&) = delete;
+    Session& operator=(const Session&) = delete;
+    // Replaces the active session only when the candidate and counter window are ready.
+    // The candidate must come from a fresh, confirmed authentication attempt.
+    bool activate(SessionKeys& candidate, bool isInitiator);
+    void clear();
+    bool isActive() const;
+    // New packets use new counters, including when an encryption attempt fails.
+    // Retransmit the original encrypted packet unchanged.
+    bool encrypt(const std::uint8_t* body, std::size_t bodySize,
+                 std::uint8_t* packet, std::size_t capacity, std::size_t& packetSize);
+    ProtectedPacketResult decrypt(const std::uint8_t* packet, std::size_t packetSize,
+                                  std::uint8_t* body, std::size_t capacity,
+                                  std::size_t& bodySize, std::uint32_t& counter);
+
+private:
+    SessionKeys keys_;
+    CounterWindow received_;
+    SendCounter sendCounter_;
+    bool isInitiator_;
+};
 
 // The fields of a node's identity record. See architecture.md §4.1.1.
 struct IdentityRecord {
