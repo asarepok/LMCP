@@ -352,12 +352,57 @@ void test_temporary_key_exchange() {
     TEST_ASSERT_TRUE(bob.sharedSecret(alice.publicKey(), bobSecret));
     TEST_ASSERT_EQUAL_HEX8_ARRAY(expected, aliceSecret, 32);
     TEST_ASSERT_EQUAL_HEX8_ARRAY(expected, bobSecret, 32);
+    // Expected result calculated independently using HKDF-SHA256.
+    const std::uint8_t expectedSession[40] = {
+        0x0f,0x57,0x53,0x5c,0x76,0xe2,0x47,0xd2,0xe2,0xf8,0xbe,0xf3,0xab,0xdf,0xd6,0xb0,
+        0x19,0xef,0xf8,0x31,0x80,0xbb,0xee,0x76,0x1e,0xe0,0xf4,0x03,0xa2,0x53,0x63,0xa9,
+        0xa8,0x9b,0x1b,0xef,0x0f,0xd7,0x9c,0x23
+    };
+    std::uint8_t initiatorChallenge[16], responderChallenge[16];
+    for (std::size_t i = 0; i < 16; ++i) {
+        initiatorChallenge[i] = static_cast<std::uint8_t>(i);
+        responderChallenge[i] = static_cast<std::uint8_t>(i + 16);
+    }
+    lmcp::SessionKeys aliceSession, bobSession;
+    TEST_ASSERT_TRUE(aliceSession.derive(alice, bob.publicKey(), initiatorChallenge,
+                                        responderChallenge, 0x1234, 0x5678, 0x9abc));
+    TEST_ASSERT_TRUE(bobSession.derive(bob, alice.publicKey(), initiatorChallenge,
+                                      responderChallenge, 0x1234, 0x5678, 0x9abc));
+    TEST_ASSERT_TRUE(aliceSession.isReady());
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(expectedSession, aliceSession.initiatorToResponderKey(), 16);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(expectedSession + 16, aliceSession.responderToInitiatorKey(), 16);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(expectedSession + 32, aliceSession.sessionValue(), 8);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(aliceSession.initiatorToResponderKey(), bobSession.initiatorToResponderKey(), 16);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(aliceSession.responderToInitiatorKey(), bobSession.responderToInitiatorKey(), 16);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(aliceSession.sessionValue(), bobSession.sessionValue(), 8);
+    responderChallenge[0] ^= 1;
+    TEST_ASSERT_TRUE(bobSession.derive(bob, alice.publicKey(), initiatorChallenge,
+                                      responderChallenge, 0x1234, 0x5678, 0x9abc));
+    TEST_ASSERT_NOT_EQUAL(0, std::memcmp(expectedSession, bobSession.initiatorToResponderKey(), 16));
+    responderChallenge[0] ^= 1;
+    TEST_ASSERT_TRUE(bobSession.derive(bob, alice.publicKey(), responderChallenge,
+                                      initiatorChallenge, 0x1234, 0x5678, 0x9abc));
+    TEST_ASSERT_NOT_EQUAL(0, std::memcmp(expectedSession, bobSession.initiatorToResponderKey(), 16));
+    TEST_ASSERT_TRUE(bobSession.derive(bob, alice.publicKey(), initiatorChallenge,
+                                      responderChallenge, 0x1234, 0x9abc, 0x5678));
+    TEST_ASSERT_NOT_EQUAL(0, std::memcmp(expectedSession, bobSession.initiatorToResponderKey(), 16));
+    bobSession.clear();
+    TEST_ASSERT_FALSE(bobSession.isReady());
+    TEST_ASSERT_EACH_EQUAL_HEX8(0, bobSession.initiatorToResponderKey(), 16);
+    TEST_ASSERT_EACH_EQUAL_HEX8(0, bobSession.responderToInitiatorKey(), 16);
+    TEST_ASSERT_EACH_EQUAL_HEX8(0, bobSession.sessionValue(), 8);
     bobPrivate[1] ^= 1;
     lmcp::TemporaryKeyPair other;
     TEST_ASSERT_TRUE(other.generate(bobSource));
     TEST_ASSERT_TRUE(alice.sharedSecret(other.publicKey(), aliceSecret));
     TEST_ASSERT_NOT_EQUAL(0, std::memcmp(expected, aliceSecret, sizeof(expected)));
     std::uint8_t invalid[32]{};
+    TEST_ASSERT_FALSE(aliceSession.derive(alice, invalid, initiatorChallenge,
+                                          responderChallenge, 0x1234, 0x5678, 0x9abc));
+    TEST_ASSERT_FALSE(aliceSession.isReady());
+    TEST_ASSERT_EACH_EQUAL_HEX8(0, aliceSession.initiatorToResponderKey(), 16);
+    TEST_ASSERT_EACH_EQUAL_HEX8(0, aliceSession.responderToInitiatorKey(), 16);
+    TEST_ASSERT_EACH_EQUAL_HEX8(0, aliceSession.sessionValue(), 8);
     TEST_ASSERT_FALSE(alice.sharedSecret(invalid, aliceSecret));
     TEST_ASSERT_EACH_EQUAL_HEX8(0, aliceSecret, sizeof(aliceSecret));
     invalid[0] = 1;

@@ -2,6 +2,8 @@
 #include "ByteOrder.h"
 #include "monocypher/monocypher-ed25519.h"
 #include "monocypher/monocypher.h"
+#include "mbedtls/hkdf.h"
+#include "mbedtls/md.h"
 
 #include <cstring>
 
@@ -57,6 +59,54 @@ bool TemporaryKeyPair::sharedSecret(const std::uint8_t (&peerPublicKey)[X25519_K
         return false;
     }
     return true;
+}
+
+SessionKeys::SessionKeys() : initiatorKey_{}, responderKey_{}, value_{}, ready_(false) {}
+
+SessionKeys::~SessionKeys() { clear(); }
+
+void SessionKeys::clear() {
+    crypto_wipe(initiatorKey_, sizeof(initiatorKey_));
+    crypto_wipe(responderKey_, sizeof(responderKey_));
+    crypto_wipe(value_, sizeof(value_));
+    ready_ = false;
+}
+
+bool SessionKeys::isReady() const { return ready_; }
+
+const std::uint8_t (&SessionKeys::initiatorToResponderKey() const)[SESSION_KEY_SIZE] { return initiatorKey_; }
+const std::uint8_t (&SessionKeys::responderToInitiatorKey() const)[SESSION_KEY_SIZE] { return responderKey_; }
+const std::uint8_t (&SessionKeys::sessionValue() const)[SESSION_VALUE_SIZE] { return value_; }
+
+bool SessionKeys::derive(const TemporaryKeyPair& ownKey, const std::uint8_t (&peerPublicKey)[X25519_KEY_SIZE],
+                         const std::uint8_t (&initiatorChallenge)[AUTH_CHALLENGE_SIZE],
+                         const std::uint8_t (&responderChallenge)[AUTH_CHALLENGE_SIZE],
+                         std::uint16_t networkId, std::uint16_t initiatorId, std::uint16_t responderId) {
+    clear();
+    std::uint8_t shared[X25519_KEY_SIZE]{};
+    if (!ownKey.sharedSecret(peerPublicKey, shared)) return false;
+
+    // Both peers use the initiator's values first. See architecture.md §4.3.1.
+    std::uint8_t salt[2 * AUTH_CHALLENGE_SIZE];
+    std::memcpy(salt, initiatorChallenge, AUTH_CHALLENGE_SIZE);
+    std::memcpy(salt + AUTH_CHALLENGE_SIZE, responderChallenge, AUTH_CHALLENGE_SIZE);
+    std::uint8_t info[6];
+    detail::writeUint16(info, networkId);
+    detail::writeUint16(info + 2, initiatorId);
+    detail::writeUint16(info + 4, responderId);
+    std::uint8_t output[2 * SESSION_KEY_SIZE + SESSION_VALUE_SIZE]{};
+    const mbedtls_md_info_t* sha256 = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+    const int result = sha256 == nullptr ? -1 : mbedtls_hkdf(
+        sha256, salt, sizeof(salt), shared, sizeof(shared), info, sizeof(info), output, sizeof(output));
+    crypto_wipe(shared, sizeof(shared));
+    if (result == 0) {
+        std::memcpy(initiatorKey_, output, SESSION_KEY_SIZE);
+        std::memcpy(responderKey_, output + SESSION_KEY_SIZE, SESSION_KEY_SIZE);
+        std::memcpy(value_, output + 2 * SESSION_KEY_SIZE, SESSION_VALUE_SIZE);
+        ready_ = true;
+    }
+    crypto_wipe(output, sizeof(output));
+    return ready_;
 }
 
 namespace {

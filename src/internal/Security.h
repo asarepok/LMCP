@@ -58,6 +58,35 @@ private:
     bool ready_;
 };
 
+constexpr std::size_t SESSION_KEY_SIZE = 16;
+constexpr std::size_t SESSION_VALUE_SIZE = 8;
+
+// Keys and value derived for a session. See architecture.md §4.3.1.
+class SessionKeys {
+public:
+    SessionKeys();
+    ~SessionKeys();
+    SessionKeys(const SessionKeys&) = delete;
+    SessionKeys& operator=(const SessionKeys&) = delete;
+
+    // Derives a new set from an authenticated peer's temporary key. Failure clears this set.
+    bool derive(const TemporaryKeyPair& ownKey, const std::uint8_t (&peerPublicKey)[X25519_KEY_SIZE],
+                const std::uint8_t (&initiatorChallenge)[AUTH_CHALLENGE_SIZE],
+                const std::uint8_t (&responderChallenge)[AUTH_CHALLENGE_SIZE],
+                std::uint16_t networkId, std::uint16_t initiatorId, std::uint16_t responderId);
+    void clear();
+    bool isReady() const;
+    const std::uint8_t (&initiatorToResponderKey() const)[SESSION_KEY_SIZE];
+    const std::uint8_t (&responderToInitiatorKey() const)[SESSION_KEY_SIZE];
+    const std::uint8_t (&sessionValue() const)[SESSION_VALUE_SIZE];
+
+private:
+    std::uint8_t initiatorKey_[SESSION_KEY_SIZE];
+    std::uint8_t responderKey_[SESSION_KEY_SIZE];
+    std::uint8_t value_[SESSION_VALUE_SIZE];
+    bool ready_;
+};
+
 // The fields of a node's identity record. See architecture.md §4.1.1.
 struct IdentityRecord {
     std::uint16_t networkId;
