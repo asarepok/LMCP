@@ -56,7 +56,8 @@ void DuplicateCache::remember(const PacketHeader& header, std::uint32_t currentT
 }
 
 PacketIdAllocator::PacketIdAllocator(std::uint16_t first)
-    : next_(first), reusableAt_(0), reuseWait_(0), started_(false), waiting_(false) {}
+    : next_(first), reusableAt_(0), reuseWait_(0), started_(false), waiting_(false),
+      reservedEnd_(0), save_(nullptr), saveContext_(nullptr), saveFailed_(false) {}
 
 void PacketIdAllocator::reset() {
     next_ = 0;
@@ -64,7 +65,25 @@ void PacketIdAllocator::reset() {
     reuseWait_ = 0;
     started_ = false;
     waiting_ = false;
+    reservedEnd_ = 0;
+    save_ = nullptr;
+    saveContext_ = nullptr;
+    saveFailed_ = false;
 }
+
+bool PacketIdAllocator::resume(std::uint32_t currentTime, std::uint32_t reuseWait,
+                               std::uint16_t resumeAt, SavePacketPosition save, void* context) {
+    if (save == nullptr || !start(currentTime, reuseWait)) return false;
+    waiting_ = false;
+    next_ = resumeAt;
+    // Nothing is reserved yet: the first allocation saves a new position.
+    reservedEnd_ = resumeAt;
+    save_ = save;
+    saveContext_ = context;
+    return true;
+}
+
+bool PacketIdAllocator::saveFailed() const { return saveFailed_; }
 
 bool PacketIdAllocator::start(std::uint32_t currentTime, std::uint32_t reuseWait) {
     if (reuseWait > static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max())) return false;
@@ -80,6 +99,15 @@ bool PacketIdAllocator::allocate(std::uint32_t currentTime, std::uint16_t& packe
     if (waiting_) {
         if (static_cast<std::int32_t>(currentTime - reusableAt_) < 0) return false;
         waiting_ = false;
+    }
+    saveFailed_ = false;
+    if (save_ != nullptr && next_ == reservedEnd_) {
+        const std::uint16_t end = static_cast<std::uint16_t>(next_ + PACKET_ID_BLOCK);
+        if (!save_(saveContext_, end)) {
+            saveFailed_ = true;
+            return false;
+        }
+        reservedEnd_ = end;
     }
     packetId = next_++;
     if (next_ == 0 && reuseWait_ != 0) {

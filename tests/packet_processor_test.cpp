@@ -162,6 +162,63 @@ void test_packet_id_allocator_waits_after_restart_and_wrap() {
     TEST_ASSERT_TRUE(clockWrap.allocate(6, packetId));
 }
 
+struct SavedPosition {
+    std::uint16_t value;
+    unsigned saves;
+    bool fail;
+};
+
+bool savePosition(void* context, std::uint16_t resumeAt) {
+    auto& saved = *static_cast<SavedPosition*>(context);
+    if (saved.fail) return false;
+    saved.value = resumeAt;
+    ++saved.saves;
+    return true;
+}
+
+void test_packet_id_allocator_resumes_without_waiting() {
+    SavedPosition saved{0, 0, false};
+    std::uint16_t packetId = 0;
+    lmcp::PacketIdAllocator allocator;
+    TEST_ASSERT_FALSE(allocator.resume(0, 20000, 0, nullptr, nullptr));
+    // The saved position lets the node send at once; the block is saved first.
+    TEST_ASSERT_TRUE(allocator.resume(0, 20000, 0x0400, savePosition, &saved));
+    TEST_ASSERT_TRUE(allocator.allocate(0, packetId));
+    TEST_ASSERT_EQUAL_HEX16(0x0400, packetId);
+    TEST_ASSERT_EQUAL_HEX16(0x0800, saved.value);
+    TEST_ASSERT_EQUAL_UINT(1, saved.saves);
+    for (unsigned i = 1; i < lmcp::PACKET_ID_BLOCK; ++i) TEST_ASSERT_TRUE(allocator.allocate(1, packetId));
+    TEST_ASSERT_EQUAL_HEX16(0x07ff, packetId);
+    TEST_ASSERT_EQUAL_UINT(1, saved.saves);
+    TEST_ASSERT_TRUE(allocator.allocate(2, packetId));
+    TEST_ASSERT_EQUAL_HEX16(0x0800, packetId);
+    TEST_ASSERT_EQUAL_HEX16(0x0c00, saved.value);
+
+    // A restart continues after every ID that could have been used.
+    lmcp::PacketIdAllocator restarted;
+    TEST_ASSERT_TRUE(restarted.resume(5, 20000, saved.value, savePosition, &saved));
+    TEST_ASSERT_TRUE(restarted.allocate(5, packetId));
+    TEST_ASSERT_EQUAL_HEX16(0x0c00, packetId);
+
+    // Without a saved position, no ID is given out.
+    SavedPosition failing{0, 0, true};
+    lmcp::PacketIdAllocator unsaved;
+    TEST_ASSERT_TRUE(unsaved.resume(0, 20000, 0, savePosition, &failing));
+    TEST_ASSERT_FALSE(unsaved.allocate(0, packetId));
+    TEST_ASSERT_TRUE(unsaved.saveFailed());
+    failing.fail = false;
+    TEST_ASSERT_TRUE(unsaved.allocate(1, packetId));
+    TEST_ASSERT_FALSE(unsaved.saveFailed());
+    TEST_ASSERT_EQUAL_HEX16(0, packetId);
+
+    // The position wraps with the 16-bit counter.
+    SavedPosition high{0, 0, false};
+    lmcp::PacketIdAllocator wrapping;
+    TEST_ASSERT_TRUE(wrapping.resume(0, 20000, 0xfc00, savePosition, &high));
+    TEST_ASSERT_TRUE(wrapping.allocate(0, packetId));
+    TEST_ASSERT_EQUAL_HEX16(0x0000, high.value);
+}
+
 bool rejectControl(void*, const lmcp::PacketHeader&, const std::uint8_t*, std::size_t) {
     return false;
 }
@@ -329,6 +386,7 @@ int main() {
     RUN_TEST(test_duplicate_cache_replaces_oldest_fixed_entry);
     RUN_TEST(test_expired_slot_does_not_evict_fresh_duplicate);
     RUN_TEST(test_packet_id_allocator_waits_after_restart_and_wrap);
+    RUN_TEST(test_packet_id_allocator_resumes_without_waiting);
     RUN_TEST(test_processing_checks_security_before_duplicates);
     RUN_TEST(test_repeated_data_actions);
     RUN_TEST(test_hop_ack_and_exact_retry);

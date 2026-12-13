@@ -164,7 +164,7 @@ The Source ID and Packet ID together identify a packet for duplicate detection. 
 
 A node MUST wait before reusing a Packet ID for a different packet, so the earlier packet, its replies, and records used to detect its duplicates have time to expire. The wait is configured for the deployment and must account for retransmissions. Nodes in the deployment must use compatible limits for retaining duplicate records and accepting delayed packets and replies.
 
-After a restart, a node MUST wait for the deployment's Packet ID reuse period before sending new packets.
+After a restart, a node MUST NOT reuse a Packet ID that it may have used within the reuse period. A node that keeps its counter position across restarts can send at once. For example, before using a block of Packet IDs, it stores the position after that block, and after a restart it continues from the stored position. A node that does not keep its position MUST wait for the deployment's Packet ID reuse period before sending new packets.
 
 ### 3.2 Byte Order and Field Order
 

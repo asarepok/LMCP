@@ -51,15 +51,30 @@ bool Node::isIgnoring(std::uint16_t nodeId) const {
 std::size_t Node::ignoredCount() const { return ignoredCount_; }
 
 bool Node::start(std::uint32_t now, std::uint32_t packetIdReuseWait) {
+    return start(now, packetIdReuseWait, 0, nullptr);
+}
+
+bool Node::start(std::uint32_t now, std::uint32_t packetIdReuseWait, std::uint16_t savedPosition,
+                 SavePacketPosition savePosition) {
     // A separate copy would keep authenticating with roles replaced by MODI.
     if (authentication_ != nullptr &&
         (ownIdentity_ == nullptr || &authentication_->identityRecord() != ownIdentity_)) return false;
-    if (initialHopLimit_ == 0 || !ids_.start(now, packetIdReuseWait)) return false;
+    if (initialHopLimit_ == 0) return false;
+    const bool idsStarted = savePosition != nullptr
+        ? ids_.resume(now, packetIdReuseWait, savedPosition, savePosition, storageContext_)
+        : ids_.start(now, packetIdReuseWait);
+    if (!idsStarted) return false;
     relayEnabled_ = ownIdentity_ != nullptr && rootPublicKey_ != nullptr &&
                     ownIdentity_->nodeId == nodeId_ && ownIdentity_->networkId == networkId_ &&
                     verifyIdentityRecord(*ownIdentity_, rootPublicKey_) &&
                     (ownIdentity_->roles & ROLE_RELAY) != 0;
     return true;
+}
+
+bool Node::allocateId(std::uint32_t now, std::uint16_t& id) {
+    if (ids_.allocate(now, id)) return true;
+    lastSendError_ = ids_.saveFailed() ? SendError::StorageFailed : SendError::NotReady;
+    return false;
 }
 
 bool Node::takeStorageFailure() {
@@ -113,7 +128,7 @@ bool Node::makePlain(MessageType type, std::uint16_t destinationId,
         return false;
     }
     std::uint16_t id;
-    if (!ids_.allocate(now, id)) { lastSendError_ = SendError::NotReady; return false; }
+    if (!allocateId(now, id)) return false;
     PacketHeader header{};
     header.messageType = static_cast<std::uint8_t>(type);
     header.networkId = networkId_;
@@ -246,7 +261,7 @@ bool Node::broadcastIdentityUpdate(const IdentityRecord& record, std::uint32_t n
         return false;
     }
     std::uint16_t id;
-    if (!ids_.allocate(now, id)) { lastSendError_ = SendError::NotReady; return false; }
+    if (!allocateId(now, id)) return false;
     PacketHeader header{};
     header.messageType = static_cast<std::uint8_t>(MessageType::MODI);
     header.networkId = networkId_;
@@ -319,7 +334,7 @@ bool Node::broadcastStaticRoute(const std::uint16_t* path, std::uint8_t nodeCoun
             if (path[i] == path[j]) { lastSendError_ = SendError::NoRoute; return false; }
     }
     std::uint16_t id;
-    if (!ids_.allocate(now, id)) { lastSendError_ = SendError::NotReady; return false; }
+    if (!allocateId(now, id)) return false;
     Src route{};
     route.administrator = *ownIdentity_;
     route.nodeCount = nodeCount;
@@ -366,7 +381,7 @@ bool Node::retryStaticRoute(const OutgoingPacket& previous,
         !readHeader(previous.bytes, previous.size, header) || header.sourceId != nodeId_ ||
         route.configurationCounter != staticRoutes_->ownCounter()) return false;
     std::uint16_t id;
-    if (!ids_.allocate(now, id)) { lastSendError_ = SendError::NotReady; return false; }
+    if (!allocateId(now, id)) return false;
     std::memcpy(output.bytes, previous.bytes, previous.size);
     header.packetId = id;
     header.currentSenderId = nodeId_;
@@ -389,7 +404,7 @@ bool Node::requestRoute(std::uint16_t destinationId, std::uint8_t hopLimit,
     lastSendError_ = SendError::None;
     if (!makeRouteRequest(nodeId_, networkId_, destinationId, hopLimit,
                           sequence_, ids_, now, output.bytes, sizeof(output.bytes), output.size)) {
-        lastSendError_ = SendError::NotReady;
+        lastSendError_ = ids_.saveFailed() ? SendError::StorageFailed : SendError::NotReady;
         return false;
     }
     if (saveSequence_ == nullptr || !saveSequence_(storageContext_, sequence_.value())) {
@@ -536,7 +551,7 @@ ReceiveOutcome Node::receive(const std::uint8_t* packet, std::size_t packetSize,
                     return outcome;
                 }
                 std::uint16_t id;
-                if (!ids_.allocate(now, id)) return outcome;
+                if (!allocateId(now, id)) return outcome;
                 PacketHeader ack{};
                 ack.messageType = static_cast<std::uint8_t>(MessageType::ACK);
                 ack.networkId = networkId_;

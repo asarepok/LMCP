@@ -37,6 +37,13 @@ private:
     std::uint32_t retention_;
 };
 
+// Return true only after resumeAt is stored for the next restart. The node
+// will not use IDs from resumeAt onward until it saves a later position.
+using SavePacketPosition = bool (*)(void* context, std::uint16_t resumeAt);
+
+// IDs reserved by each saved position. One save per this many new packets.
+constexpr std::uint16_t PACKET_ID_BLOCK = 1024;
+
 // Allocates Packet IDs for new packets. Retransmissions keep their original ID.
 // See architecture.md §3.1.
 class PacketIdAllocator {
@@ -48,7 +55,14 @@ public:
     // Poll allocate() before half the clock range elapses while waiting. See architecture.md §3.1.
     // Returns false when reuseWait exceeds half the clock range.
     bool start(std::uint32_t currentTime, std::uint32_t reuseWait);
+    // Start after a restart without waiting: continue from the saved position,
+    // so no recently used ID is reused. Before using each block of
+    // PACKET_ID_BLOCK IDs, the position after it is saved. See §3.1.
+    bool resume(std::uint32_t currentTime, std::uint32_t reuseWait, std::uint16_t resumeAt,
+                SavePacketPosition save, void* context);
     bool allocate(std::uint32_t currentTime, std::uint16_t& packetId);
+    // True when the last allocate() failed because the position was not saved.
+    bool saveFailed() const;
 
 private:
     std::uint16_t next_;
@@ -56,6 +70,10 @@ private:
     std::uint32_t reuseWait_;
     bool started_;
     bool waiting_;
+    std::uint16_t reservedEnd_;
+    SavePacketPosition save_;
+    void* saveContext_;
+    bool saveFailed_;
 };
 
 // Performs only the format and next-hop checks that precede security checks.

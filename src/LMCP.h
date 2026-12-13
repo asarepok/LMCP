@@ -66,6 +66,11 @@ public:
     Node& operator=(const Node&) = delete;
 
     bool start(std::uint32_t now, std::uint32_t packetIdReuseWait);
+    // Start without the Packet ID reuse wait by continuing from the position
+    // saved before the restart. savePosition is called with storageContext,
+    // once per PACKET_ID_BLOCK new packets, before those IDs are used. See §3.1.
+    bool start(std::uint32_t now, std::uint32_t packetIdReuseWait, std::uint16_t savedPosition,
+               SavePacketPosition savePosition);
     RoutingTable& routes();
     std::uint32_t destinationSequence() const;
     SendError lastSendError() const;
@@ -180,6 +185,9 @@ private:
     // The peer's current slot, so a new session replaces it, or a free slot.
     Session* slotForAuthentication(std::uint16_t peerId);
     void applyOwnIdentity(const IdentityRecord& record);
+    // Sets NotReady during the reuse wait, or StorageFailed when the Packet ID
+    // position could not be saved.
+    bool allocateId(std::uint32_t now, std::uint16_t& id);
 };
 
 } // namespace lmcp
