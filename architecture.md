@@ -38,6 +38,7 @@
   - [5.3 Acknowledgement Messages](#53-acknowledgement-messages)
     - [5.3.1 ACK](#531-ack)
     - [5.3.2 HACK](#532-hack)
+    - [5.3.3 Implicit Hop Acknowledgement](#533-implicit-hop-acknowledgement)
   - [5.4 Network Management Messages](#54-network-management-messages)
     - [5.4.1 SRC](#541-src)
     - [5.4.2 MODI](#542-modi)
@@ -147,7 +148,7 @@ The Version field MUST be `0x01`.
 
 For a broadcast packet, the Next Hop ID is `0xFFFF`, the broadcast address. For a unicast packet, the forwarding node sets the Next Hop ID to the next node selected from its [routing table](#66-routing-table). See [Hop Limit](#65-hop-limit) for the forwarding limit.
 
-A node MUST ignore a unicast packet whose Next Hop ID is not its own. It MUST NOT send a `HACK` for that packet or record it as a processed packet.
+A node MUST ignore a unicast packet whose Next Hop ID is not its own. It MUST NOT send a `HACK` for that packet or record it as a processed packet. The only exception: a node waiting for a hop acknowledgement checks whether the packet is its own packet being forwarded by the next hop. See [Implicit Hop Acknowledgement](#533-implicit-hop-acknowledgement).
 
 The Source ID and Packet ID together identify a packet for duplicate detection. Each node uses one `uint16_t` counter for the Packet IDs of all new packets it creates. Retransmissions keep the original Packet ID. After the counter reaches `0xFFFF`, it wraps to `0`.
 
@@ -186,7 +187,7 @@ LMCP nodes share one radio channel and a LoRa radio cannot receive while it tran
 - Before transmitting, a node SHOULD check that the channel is not in use, for example with the radio's channel activity detection, and wait a random delay before trying again if it is.
 - A node MUST respect the transmission time limits that apply to its frequency band and region.
 
-These delays are not part of the packet format. Retry timeouts for `HACK`, `ACK`, and authentication must allow for them.
+These delays are not part of the packet format. Retry timeouts for `HACK`, `ACK`, and authentication must allow for them. A hop acknowledgement can arrive as the next hop's forwarded packet, so the wait for it must also cover that packet's transmission time. See [Implicit Hop Acknowledgement](#533-implicit-hop-acknowledgement).
 
 ## 4. Security
 
@@ -460,9 +461,32 @@ The two fields identify the packet being acknowledged. `HACK` is not protected. 
 
 `DATA`, `RREP`, `PING`, and `PONG` use `HACK`. Other message types do not. A `HACK` MUST NOT be sent in response to another `HACK` or to a broadcast.
 
-When a node receives a repeated packet that uses `HACK`, it sends `HACK` again if it can accept the packet for delivery or forwarding. It handles the repeated packet according to the rules for that message type. If a relay has no route to the destination, it follows the rule in [Next-Hop Failure](#64-next-hop-failure).
+A node sends `HACK` for a packet that uses it in these cases:
+
+- It is the packet's destination and accepts the packet.
+- It receives a repeated packet that it can accept for delivery or forwarding. It handles the repeated packet according to the rules for that message type.
+
+A relay that forwards the first copy of a packet does not send `HACK`; the forwarded packet acknowledges it. See [Implicit Hop Acknowledgement](#533-implicit-hop-acknowledgement). If a relay has no route to the destination, it follows the rule in [Next-Hop Failure](#64-next-hop-failure).
 
 **Security limitation:** A forged `HACK` can make a node believe that the next hop received a packet when it did not.
+
+#### 5.3.3 Implicit Hop Acknowledgement
+
+All nodes share one radio channel, so a node usually hears its next hop forward the packet it sent. A node waiting for a hop acknowledgement MUST accept that forwarded packet in place of a `HACK` when all of the following are true:
+
+- The Next Hop ID is not the node's own ID and is not `0xFFFF`.
+- The Message type, Source ID, Destination ID, and Packet ID match the packet the node sent.
+- The Current Sender ID is the next hop the node sent the packet to.
+- The Hop limit is one less than in the packet the node sent.
+- The bytes after the common header are unchanged, except that an `RREP` hop count is one higher.
+
+The node does not process, forward, or record the forwarded packet. It only stops waiting for the hop acknowledgement.
+
+If the sender misses the forwarded packet, it retransmits. The relay then receives a repeated packet and sends `HACK`, as described in [HACK](#532-hack). The destination always sends `HACK`, because it does not forward the packet.
+
+The forwarded packet takes longer to arrive than a `HACK`. The sender's wait for a hop acknowledgement MUST allow for the next hop's delay before transmitting and for the transmission time of the forwarded packet. See [Transmission Timing](#35-transmission-timing).
+
+**Security limitation:** The forwarded packet is no better protected than `HACK`. A node that recorded the original packet can replay it with a changed header to fake the acknowledgement.
 
 ### 5.4 Network Management Messages
 
@@ -664,7 +688,7 @@ When choosing between dynamic routes to the same destination, a node:
 
 ### 6.4 Next-Hop Failure
 
-Unicast packets are addressed to one destination. When a node sends a unicast packet that requires a hop acknowledgement, the next hop sends `HACK` to confirm that it received the packet. If the sending node does not receive a `HACK` after its attempts, it discards the packet and treats the next hop as unreachable. The implementation chooses the number and timing of attempts.
+Unicast packets are addressed to one destination. When a node sends a unicast packet that requires a hop acknowledgement, the next hop confirms that it received the packet, either with `HACK` or by forwarding it (see [Implicit Hop Acknowledgement](#533-implicit-hop-acknowledgement)). If the sending node receives no hop acknowledgement after its attempts, it discards the packet and treats the next hop as unreachable. The implementation chooses the number and timing of attempts.
 
 If a relay receives a unicast packet for another node and has no route to its destination, it MUST drop the packet without sending `HACK`. It does not buffer the packet or start route discovery for that forwarded packet. The previous node can retry and, if it receives no `HACK`, remove its route through the relay. When that node needs the route again, it can start route discovery.
 
@@ -712,7 +736,7 @@ Broadcast packets do not use delivery acknowledgements.
 
 When the sender retransmits a packet, it sends the same encrypted packet with the same Source ID, Packet ID, encryption counter, and authentication tag. If the destination receives that packet again, it handles the repeated packet as described in [Repeated Packets](#433-repeated-packets).
 
-When a relay receives a repeated `DATA` or `DATAI` packet, it forwards the packet again if it is not already waiting to forward that packet. If it is already handling the packet, it continues that attempt without adding another copy to its queue. For `DATA`, the relay sends `HACK` again. `DATAI` does not use `HACK`.
+When a relay receives a repeated `DATA` or `DATAI` packet, it forwards the packet again if it is not already waiting to forward that packet. If it is already handling the packet, it continues that attempt without adding another copy to its queue. For a repeated `DATA` packet, the relay sends `HACK`, because the sender missed its forwarded copy. `DATAI` does not use `HACK`.
 
 For a stream of updates, applications can acknowledge a group of updates instead of requesting a delivery `ACK` for every packet. The application determines the group size and sends the group acknowledgement as application data. A delivery `ACK` confirms only the individual packet it identifies; it does not confirm a group.
 

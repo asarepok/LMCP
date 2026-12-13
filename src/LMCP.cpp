@@ -550,6 +550,21 @@ ReceiveOutcome Node::receive(const std::uint8_t* packet, std::size_t packetSize,
     outcome.check = processReceivedPacket(packet, packetSize, networkId_, nodeId_, now,
         duplicates_, peerSession, verifyControl_, verifyContext_, header,
         plaintext, plaintextCapacity, bodySize);
+    // Hearing the next hop forward the pending packet acknowledges it. The
+    // packet is otherwise ignored, as for any other node. See §3.1 and §5.3.3.
+    if (outcome.check == ProcessResult::WrongNextHop && hasPending_) {
+        PacketHeader overheard{};
+        std::uint8_t sent[MAX_PACKET_SIZE];
+        std::size_t sentSize = 0;
+        if (checkPacketFormat(packet, packetSize, networkId_, overheard) == PacketFormatResult::Ok &&
+            pending_.copy(sent, sizeof(sent), sentSize) &&
+            matchesForwardedPacket(sent, sentSize, pendingHeader_, packet, packetSize, overheard)) {
+            pending_.clear();
+            hasPending_ = false;
+            outcome.hopAcknowledged = true;
+        }
+        return outcome;
+    }
     if (outcome.check != ProcessResult::Accepted && outcome.check != ProcessResult::Repeated)
         return outcome;
 
@@ -612,14 +627,13 @@ ReceiveOutcome Node::receive(const std::uint8_t* packet, std::size_t packetSize,
         Rrep reply{};
         if (!readRrep(packet + HEADER_SIZE, packetSize - HEADER_SIZE, reply)) return outcome;
         const auto action = handleRouteReply(header, reply, nodeId_, routes_,
-            output[1].bytes, sizeof(output[1].bytes), output[1].size);
+            output[0].bytes, sizeof(output[0].bytes), output[0].size);
         if (action == RouteMessageAction::Dropped) return outcome;
-        if (!makeHopAck(header, nodeId_, networkId_, ids_, now,
-            output[0].bytes, sizeof(output[0].bytes), output[0].size)) {
-            output[1].size = 0;
-            return outcome;
-        }
-        outcome.outgoingCount = action == RouteMessageAction::Forward ? 2 : 1;
+        // The forwarded RREP is the hop acknowledgement. See §5.3.3.
+        if (action == RouteMessageAction::Forward ||
+            makeHopAck(header, nodeId_, networkId_, ids_, now,
+                output[0].bytes, sizeof(output[0].bytes), output[0].size))
+            outcome.outgoingCount = 1;
         return outcome;
     }
 
@@ -673,7 +687,9 @@ ReceiveOutcome Node::receive(const std::uint8_t* packet, std::size_t packetSize,
             routes_, output[1].bytes, sizeof(output[1].bytes))) {
             output[1].size = packetSize;
         }
-        if (actions.sendHack && header.hopLimit > 1 &&
+        // A first copy is acknowledged by forwarding it; a repeat means the
+        // sender missed that, so it gets a HACK. See §5.3.2 and §5.3.3.
+        if (actions.sendHack && header.hopLimit > 1 && outcome.check == ProcessResult::Repeated &&
             makeHopAck(header, nodeId_, networkId_, ids_, now,
                 output[0].bytes, sizeof(output[0].bytes), output[0].size)) {
             outcome.outgoingCount = 1;

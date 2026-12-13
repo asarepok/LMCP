@@ -198,6 +198,12 @@ void onReceive(unsigned destination, Ptr<const Packet> packet) {
         if (destination == 0 && header.messageType == static_cast<uint8_t>(lmcp::MessageType::RREP))
             aReceivedReply = true;
     }
+    // A relay forwards a first copy without HACK; the forward is the hop
+    // acknowledgement. See architecture.md §5.3.3.
+    lmcp::PacketHeader first{};
+    const bool forwardedSame = result.outgoingCount == 1 &&
+        lmcp::readHeader(outputs[0].bytes, outputs[0].size, first) &&
+        first.messageType == header.messageType && first.packetId == header.packetId;
     if (destination == 2 && result.hopAcknowledged) cAcked = true;
     if (destination == 1 && result.hopAcknowledged) bAcked = true;
     if (staticMode && result.staticRouteInstalled) {
@@ -220,15 +226,15 @@ void onReceive(unsigned destination, Ptr<const Packet> packet) {
             cReceivedData = true;
         if (destination == 0 && result.deliveryAcknowledged) aGotDeliveryAck = true;
         if (destination == 1 && header.messageType == static_cast<uint8_t>(lmcp::MessageType::DATA) &&
-            result.outgoingCount == 2) relayForwardedData = true;
+            forwardedSame) relayForwardedData = true;
         if (staticMode) {
             if (destination == 2 && header.messageType == static_cast<uint8_t>(lmcp::MessageType::PING) &&
                 result.check == lmcp::ProcessResult::Accepted) cReceivedPing = true;
             if (destination == 0 && result.pongReceived) aGotPong = true;
             if (destination == 1 && header.messageType == static_cast<uint8_t>(lmcp::MessageType::PING) &&
-                result.outgoingCount == 2) bForwardedPing = true;
+                forwardedSame) bForwardedPing = true;
             if (destination == 1 && header.messageType == static_cast<uint8_t>(lmcp::MessageType::PONG) &&
-                result.outgoingCount == 2) bForwardedPong = true;
+                forwardedSame) bForwardedPong = true;
         }
     }
     for (unsigned i = 0; i < result.outgoingCount; ++i) {

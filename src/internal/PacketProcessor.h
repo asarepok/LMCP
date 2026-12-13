@@ -112,6 +112,13 @@ bool makeDeliveryAck(const PacketHeader& received, std::uint16_t ownId,
 // Match only after the received packet has passed its required security checks.
 bool matchesHopAck(const PacketHeader& sent, std::uint16_t expectedNextHop,
                     const PacketHeader& reply, const std::uint8_t* body, std::size_t size);
+// True when received is the expected next hop forwarding the packet in sent:
+// an implicit hop acknowledgement. Both packets must already have passed the
+// format check. See architecture.md §5.3.3.
+bool matchesForwardedPacket(const std::uint8_t* sent, std::size_t sentSize,
+                            const PacketHeader& sentHeader,
+                            const std::uint8_t* received, std::size_t receivedSize,
+                            const PacketHeader& receivedHeader);
 bool matchesDeliveryAck(const PacketHeader& sent, const PacketHeader& reply,
                          const std::uint8_t* body, std::size_t size);
 

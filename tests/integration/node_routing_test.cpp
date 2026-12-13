@@ -105,15 +105,21 @@ void test_three_nodes_discover_route_when_packets_arrive() {
     auto replyAtB = b.receive(fromC[0].bytes, fromC[0].size, 4, false,
                               replyFromB, body, sizeof(body));
     TEST_ASSERT_TRUE(replyAtB.check == lmcp::ProcessResult::Accepted);
-    TEST_ASSERT_EQUAL_UINT8(2, replyAtB.outgoingCount);
+    // B forwards the RREP without a HACK; C hears the forward instead. See §5.3.3.
+    TEST_ASSERT_EQUAL_UINT8(1, replyAtB.outgoingCount);
     TEST_ASSERT_EQUAL_UINT16(3, b.routes().select(3)->nextHopId);
-    auto hackAtC = c.receive(replyFromB[0].bytes, replyFromB[0].size, 5, false,
-                             spare, body, sizeof(body));
-    TEST_ASSERT_TRUE(hackAtC.hopAcknowledged);
+    lmcp::PacketHeader forwardHeader{};
+    TEST_ASSERT_TRUE(lmcp::readHeader(replyFromB[0].bytes, replyFromB[0].size, forwardHeader));
+    TEST_ASSERT_EQUAL_HEX8(static_cast<std::uint8_t>(lmcp::MessageType::RREP), forwardHeader.messageType);
+    auto overheardAtC = c.receive(replyFromB[0].bytes, replyFromB[0].size, 5, false,
+                                  spare, body, sizeof(body));
+    TEST_ASSERT_TRUE(overheardAtC.check == lmcp::ProcessResult::WrongNextHop);
+    TEST_ASSERT_TRUE(overheardAtC.hopAcknowledged);
+    TEST_ASSERT_EQUAL_UINT8(0, overheardAtC.outgoingCount);
     TEST_ASSERT_FALSE(c.retryPending(retry));
-    TEST_ASSERT_TRUE(b.rememberSent(replyFromB[1]));
+    TEST_ASSERT_TRUE(b.rememberSent(replyFromB[0]));
 
-    auto replyAtA = a.receive(replyFromB[1].bytes, replyFromB[1].size, 6, false,
+    auto replyAtA = a.receive(replyFromB[0].bytes, replyFromB[0].size, 6, false,
                               fromA, body, sizeof(body));
     TEST_ASSERT_TRUE(replyAtA.check == lmcp::ProcessResult::Accepted);
     TEST_ASSERT_EQUAL_UINT8(1, replyAtA.outgoingCount);
@@ -187,6 +193,84 @@ void test_route_miss_does_not_acknowledge_data() {
     auto result = relay.receive(packet, sizeof(packet), 1, false, output, body, sizeof(body));
     TEST_ASSERT_TRUE(result.check == lmcp::ProcessResult::Accepted);
     TEST_ASSERT_EQUAL_UINT8(0, result.outgoingCount);
+}
+
+lmcp::PacketHeader headerOf(const lmcp::OutgoingPacket& packet) {
+    lmcp::PacketHeader header{};
+    TEST_ASSERT_TRUE(lmcp::readHeader(packet.bytes, packet.size, header));
+    return header;
+}
+
+// The relay forwards a first copy without HACK, and the sender takes the
+// overheard forward as the hop acknowledgement. See architecture.md §5.3.3.
+void test_overheard_forward_acknowledges_data() {
+    StoredSequence stored{0, 0, false};
+    lmcp::RouteEntry aRoutes[1]{}, bRoutes[1]{};
+    lmcp::DuplicateRecord aSeen[4]{}, bSeen[4]{};
+    SignedIdentity relayIdentity(2);
+    lmcp::Node a(1, 0x1234, 3, aRoutes, 1, aSeen, 4, 1000, 0, saveSequence, &stored);
+    lmcp::Node b(2, 0x1234, 3, bRoutes, 1, bSeen, 4, 1000, 0, saveSequence, &stored,
+                 nullptr, 0, nullptr, nullptr, nullptr, nullptr,
+                 relayIdentity.rootPublic, &relayIdentity.record);
+    TEST_ASSERT_TRUE(a.start(0, 0));
+    TEST_ASSERT_TRUE(b.start(0, 0));
+    TEST_ASSERT_TRUE(b.routes().acceptDynamic(3, 3, 1, 1));
+
+    lmcp::PacketHeader data{};
+    data.messageType = static_cast<std::uint8_t>(lmcp::MessageType::DATA);
+    data.networkId = 0x1234;
+    data.sourceId = 1;
+    data.destinationId = 3;
+    data.nextHopId = 2;
+    data.currentSenderId = 1;
+    data.hopLimit = 3;
+    data.packetId = 8;
+    lmcp::OutgoingPacket sent{};
+    sent.size = 40;
+    for (std::size_t i = 0; i < sent.size; ++i) sent.bytes[i] = static_cast<std::uint8_t>(i * 7);
+    TEST_ASSERT_TRUE(lmcp::writeHeader(data, sent.bytes, sent.size));
+    TEST_ASSERT_TRUE(a.rememberSent(sent));
+
+    lmcp::OutgoingPacket atB[2]{}, atA[2]{}, retry{};
+    std::uint8_t body[8]{};
+    auto relayed = b.receive(sent.bytes, sent.size, 1, false, atB, body, sizeof(body));
+    TEST_ASSERT_TRUE(relayed.check == lmcp::ProcessResult::Accepted);
+    TEST_ASSERT_EQUAL_UINT8(1, relayed.outgoingCount);
+    const lmcp::PacketHeader forward = headerOf(atB[0]);
+    TEST_ASSERT_EQUAL_HEX8(data.messageType, forward.messageType);
+    TEST_ASSERT_EQUAL_UINT16(3, forward.nextHopId);
+    TEST_ASSERT_EQUAL_UINT16(2, forward.currentSenderId);
+
+    // Changed copies do not acknowledge the packet.
+    for (int change = 0; change < 5; ++change) {
+        lmcp::OutgoingPacket copy = atB[0];
+        lmcp::PacketHeader header = forward;
+        if (change == 0) copy.bytes[lmcp::HEADER_SIZE + 3] ^= 1;
+        if (change == 1) header.currentSenderId = 4;
+        if (change == 2) header.hopLimit = data.hopLimit;
+        if (change == 3) header.packetId = 9;
+        if (change == 4) header.destinationId = 5;
+        TEST_ASSERT_TRUE(lmcp::writeHeader(header, copy.bytes, copy.size));
+        auto heard = a.receive(copy.bytes, copy.size, 2, false, atA, body, sizeof(body));
+        TEST_ASSERT_TRUE(heard.check == lmcp::ProcessResult::WrongNextHop);
+        TEST_ASSERT_FALSE(heard.hopAcknowledged);
+        TEST_ASSERT_TRUE(a.retryPending(retry));
+    }
+
+    auto heard = a.receive(atB[0].bytes, atB[0].size, 3, false, atA, body, sizeof(body));
+    TEST_ASSERT_TRUE(heard.check == lmcp::ProcessResult::WrongNextHop);
+    TEST_ASSERT_TRUE(heard.hopAcknowledged);
+    TEST_ASSERT_EQUAL_UINT8(0, heard.outgoingCount);
+    TEST_ASSERT_FALSE(a.retryPending(retry));
+    heard = a.receive(atB[0].bytes, atB[0].size, 4, false, atA, body, sizeof(body));
+    TEST_ASSERT_FALSE(heard.hopAcknowledged);
+
+    // A retransmission means the sender missed the forward, so the relay sends HACK.
+    auto repeated = b.receive(sent.bytes, sent.size, 5, true, atB, body, sizeof(body));
+    TEST_ASSERT_TRUE(repeated.check == lmcp::ProcessResult::Repeated);
+    TEST_ASSERT_EQUAL_UINT8(1, repeated.outgoingCount);
+    TEST_ASSERT_EQUAL_HEX8(static_cast<std::uint8_t>(lmcp::MessageType::HACK),
+                           headerOf(atB[0]).messageType);
 }
 
 void test_sequence_save_failure_prevents_transmission_and_restart_reuses_saved_value() {
@@ -264,6 +348,7 @@ int main() {
     RUN_TEST(test_three_nodes_discover_route_when_packets_arrive);
     RUN_TEST(test_relay_role_requires_a_verified_identity);
     RUN_TEST(test_route_miss_does_not_acknowledge_data);
+    RUN_TEST(test_overheard_forward_acknowledges_data);
     RUN_TEST(test_sequence_save_failure_prevents_transmission_and_restart_reuses_saved_value);
     RUN_TEST(test_sequence_loads_from_file_after_reboot);
     return UNITY_END();

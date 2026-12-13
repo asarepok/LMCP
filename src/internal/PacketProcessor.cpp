@@ -253,6 +253,35 @@ bool matchesHopAck(const PacketHeader& sent, std::uint16_t expectedNextHop,
         ack.originalSourceId == sent.sourceId && ack.originalPacketId == sent.packetId;
 }
 
+bool matchesForwardedPacket(const std::uint8_t* sent, std::size_t sentSize,
+                            const PacketHeader& sentHeader,
+                            const std::uint8_t* received, std::size_t receivedSize,
+                            const PacketHeader& receivedHeader) {
+    if (sent == nullptr || received == nullptr || sentSize != receivedSize ||
+        sentSize < HEADER_SIZE || sentHeader.hopLimit == 0 ||
+        receivedHeader.nextHopId == 0xffff || receivedHeader.nextHopId == sentHeader.currentSenderId ||
+        receivedHeader.messageType != sentHeader.messageType ||
+        receivedHeader.networkId != sentHeader.networkId ||
+        receivedHeader.sourceId != sentHeader.sourceId ||
+        receivedHeader.destinationId != sentHeader.destinationId ||
+        receivedHeader.packetId != sentHeader.packetId ||
+        receivedHeader.currentSenderId != sentHeader.nextHopId ||
+        receivedHeader.hopLimit != sentHeader.hopLimit - 1) return false;
+    const auto type = static_cast<MessageType>(sentHeader.messageType);
+    if (type == MessageType::RREP) {
+        // The relay adds one to the hop count; the sequence number is unchanged. See §5.2.2.
+        Rrep before{}, after{};
+        return readRrep(sent + HEADER_SIZE, sentSize - HEADER_SIZE, before) &&
+            readRrep(received + HEADER_SIZE, receivedSize - HEADER_SIZE, after) &&
+            before.hopCount != 0xff &&
+            after.destinationSequenceNumber == before.destinationSequenceNumber &&
+            after.hopCount == before.hopCount + 1;
+    }
+    if (type != MessageType::DATA && type != MessageType::PING && type != MessageType::PONG)
+        return false;
+    return std::memcmp(sent + HEADER_SIZE, received + HEADER_SIZE, sentSize - HEADER_SIZE) == 0;
+}
+
 bool matchesDeliveryAck(const PacketHeader& sent, const PacketHeader& reply,
                          const std::uint8_t* body, std::size_t size) {
     Ack ack{};

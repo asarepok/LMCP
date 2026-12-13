@@ -97,7 +97,7 @@ cmake --build build --target lmcp
 python3 tests/integration/run_scenario.py routing
 ```
 
-The capture shows A's `RREQ` through B to C, C's `RREP` through B to A, and the two hop acknowledgements. Each simulated node runs the LMCP receive flow when a radio packet arrives. The existing capture socket shows each transmission and reception, including packets heard by nodes that are not the addressed next hop.
+The capture shows A's `RREQ` through B to C, C's `RREP` through B to A, and A's `HACK` to B. B sends no `HACK` to C: C hears B forward the `RREP`, which acknowledges it (architecture.md §5.3.3). Each simulated node runs the LMCP receive flow when a radio packet arrives. The existing capture socket shows each transmission and reception, including packets heard by nodes that are not the addressed next hop.
 
 ## Authentication and encrypted data over simulated radios
 
