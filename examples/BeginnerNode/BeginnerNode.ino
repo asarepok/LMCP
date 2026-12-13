@@ -40,6 +40,8 @@ void setup() {
   // sync word 0x12, 10 dBm.
   ConfigLoRa_t config;
   config.spreadingFactor = 7;  // SF7 uses about a third of the airtime of SF9
+  // With another spreading factor, also set the weakest link routes may use,
+  // for example lmcp.minimumRouteSnr(-10.0) at SF9. See LMCP_ESP32.h.
   config.codingRate = 5;       // coding rate 4/5
   int state = radio.begin(config);
   if (state != RADIOLIB_ERR_NONE) {

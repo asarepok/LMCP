@@ -34,8 +34,8 @@ void LMCP_Publish::send(const void* content, std::size_t contentSize) {
 
 LMCP_ESP32::LMCP_ESP32(PhysicalLayer& radio, Stream& console)
     : radio_(radio), console_(console), board_(), preferences_(), random_(), provisioner_(board_),
-      stack_(board_), storageOpen_(false), started_(false), failed_(false),
-      ledPin_(LMCP_NO_LED), ledDriven_(false), ledLit_(false), line_{}, lineLength_(0),
+      stack_(board_), appLink_(stack_, &LMCP_ESP32::appLineThunk, this), storageOpen_(false), started_(false), failed_(false),
+      ledPin_(LMCP_NO_LED), ledDriven_(false), ledLit_(false), line_{}, lineLength_(0), lineTooLong_(false),
       onData_(), topics_{}, requests_{}, subscriptions_{} {
     board_.owner = this;
     provisioner_.onRecord(&LMCP_ESP32::recordThunk, this);
@@ -129,27 +129,39 @@ void LMCP_ESP32::say(bool reply, const char* format, ...) {
     char text[200];
     va_list arguments;
     va_start(arguments, format);
-    int length = std::vsnprintf(text, sizeof(text) - 2, format, arguments);
+    int length = std::vsnprintf(text, sizeof(text), format, arguments);
     va_end(arguments);
     if (length < 0) return;
-    if (static_cast<std::size_t>(length) > sizeof(text) - 3) length = sizeof(text) - 3;
-    text[length++] = '\r';
-    text[length++] = '\n';
-    const std::uint32_t patience = reply ? REPLY_WAIT_MS : MESSAGE_WAIT_MS;
+    if (static_cast<std::size_t>(length) >= sizeof(text)) length = sizeof(text) - 1;
+    writeLine(text, static_cast<std::size_t>(length), reply ? REPLY_WAIT_MS : MESSAGE_WAIT_MS);
+}
+
+// Writes what fits and gives up after patience ms without progress, so a
+// board with no program reading its port keeps running.
+void LMCP_ESP32::writeLine(const char* text, std::size_t length, std::uint32_t patience) {
+    static const char ending[] = "\r\n";
+    const char* parts[2] = {text, ending};
+    const std::size_t sizes[2] = {length, 2};
     std::uint32_t progress = millis();
-    for (int sent = 0; sent < length;) {
-        const int room = console_.availableForWrite();
-        if (room > 0) {
-            const int chunk = room < length - sent ? room : length - sent;
-            sent += static_cast<int>(console_.write(reinterpret_cast<const std::uint8_t*>(text + sent),
-                                                    static_cast<std::size_t>(chunk)));
-            progress = millis();
-        } else if (millis() - progress >= patience) {
-            return;
-        } else {
-            delay(1);
+    for (int part = 0; part < 2; ++part) {
+        for (std::size_t sent = 0; sent < sizes[part];) {
+            const int room = console_.availableForWrite();
+            if (room > 0) {
+                const std::size_t left = sizes[part] - sent;
+                const std::size_t chunk = static_cast<std::size_t>(room) < left ? static_cast<std::size_t>(room) : left;
+                sent += console_.write(reinterpret_cast<const std::uint8_t*>(parts[part] + sent), chunk);
+                progress = millis();
+            } else if (millis() - progress >= patience) {
+                return;
+            } else {
+                delay(1);
+            }
         }
     }
+}
+
+void LMCP_ESP32::appLineThunk(void* context, const char* line, std::size_t length) {
+    static_cast<LMCP_ESP32*>(context)->writeLine(line, length, REPLY_WAIT_MS);
 }
 
 void LMCP_ESP32::report(const char* text, std::uint16_t peer) {
@@ -164,19 +176,36 @@ void LMCP_ESP32::readConsole() {
     while (console_.available() > 0) {
         const int c = console_.read();
         if (c < 0) return;
-        if (c == '\r') continue;
-        if (c != '\n') {
+        // A line ends with \n, \r or both, so every Serial Monitor setting works.
+        if (c != '\n' && c != '\r') {
             if (lineLength_ + 1 < sizeof(line_)) line_[lineLength_++] = static_cast<char>(c);
+            else lineTooLong_ = true;
             continue;
         }
         line_[lineLength_] = '\0';
+        const bool tooLong = lineTooLong_;
+        const bool empty = lineLength_ == 0;
         lineLength_ = 0;
+        lineTooLong_ = false;
+        if (tooLong) {
+            if (std::strncmp(line_, "LMCP ", 5) == 0) say(true, "LMCP ERROR format");
+            else say(true, "LMCP: line too long, ignored (at most %u characters)",
+                     static_cast<unsigned>(sizeof(line_) - 1));
+            continue;
+        }
+        if (empty) continue;
         char reply[160];
+        if (appLink_.handle(line_)) continue;
         if (provisioner_.handle(line_, reply, sizeof(reply)) != 0) say(true, "%s", reply);
     }
 }
 
 void LMCP_ESP32::statusLed(std::uint8_t pin) { ledPin_ = pin; }
+
+void LMCP_ESP32::minimumRouteSnr(float dB) {
+    const float quarters = dB * 4;
+    stack_.setMinimumRouteSnr(static_cast<std::int16_t>(quarters < -32767 ? -32767 : quarters > 32767 ? 32767 : quarters));
+}
 
 // Blinks are half on, half off, so they look the same whichever level lights
 // the LED. Off means not driven: an LED lit by HIGH or by LOW stays dark.
@@ -274,6 +303,7 @@ bool LMCP_ESP32::isProvisioned() const { return provisioner_.provisioned(); }
 std::uint16_t LMCP_ESP32::nodeId() const { return stack_.nodeId(); }
 const char* LMCP_ESP32::name() const { return stack_.nameOf(stack_.nodeId()); }
 std::uint16_t LMCP_ESP32::idOf(const char* nodeName) const { return stack_.idOf(nodeName); }
+const char* LMCP_ESP32::nameOf(std::uint16_t id) const { return stack_.nameOf(id); }
 LMCP::Stack& LMCP_ESP32::stack() { return stack_; }
 
 void LMCP_ESP32::handleRadio() {
@@ -287,8 +317,14 @@ void LMCP_ESP32::handleRadio() {
     }
     // A packet that fails the radio's CRC check is dropped (architecture.md §2.1).
     const int16_t state = radio_.readData(packet, length);
+    // Link measurements for network monitoring (architecture.md §9.1), read
+    // while they still describe this packet.
+    const float rssi = radio_.getRSSI();
+    const float snr = radio_.getSNR() * 4;
     startListening();
-    if (state == RADIOLIB_ERR_NONE) stack_.receive(packet, length);
+    if (state != RADIOLIB_ERR_NONE) return;
+    stack_.receive(packet, length, static_cast<std::int16_t>(rssi < -32768 ? -32768 : rssi > 32767 ? 32767 : rssi),
+                   static_cast<std::int8_t>(snr < -127 ? -127 : snr > 127 ? 127 : snr));
 }
 
 void LMCP_ESP32::loop() {
@@ -511,6 +547,7 @@ void LMCP_ESP32::eventThunk(void* context, const LMCP::StackEvent& event) {
 }
 
 void LMCP_ESP32::handleEvent(const LMCP::StackEvent& event) {
+    appLink_.event(event);  // for an application attached to the USB port
     switch (event.type) {
     case LMCP::StackEventType::Data:
         if (onData_) onData_(event.peer, event.data, event.size);

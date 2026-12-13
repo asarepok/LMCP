@@ -2,6 +2,7 @@
 
 #include "LMCP.h"
 #include "Messaging.h"
+#include "Monitoring.h"
 
 // Table sizes. A build can override any of them, for example with
 // -DLMCP_MAX_ROUTES=16. Each value costs RAM on every node.
@@ -13,7 +14,7 @@
 #endif
 // Peers this node can hold a session with at the same time.
 #ifndef LMCP_MAX_SESSIONS
-#define LMCP_MAX_SESSIONS 4
+#define LMCP_MAX_SESSIONS 6
 #endif
 #ifndef LMCP_MAX_IDENTITIES
 #define LMCP_MAX_IDENTITIES 16
@@ -33,8 +34,13 @@
 #ifndef LMCP_MAX_SUBSCRIBERS
 #define LMCP_MAX_SUBSCRIBERS 4
 #endif
+// A monitoring node holds one health subscription for each other node (§9.2).
 #ifndef LMCP_MAX_SUBSCRIPTIONS
-#define LMCP_MAX_SUBSCRIPTIONS 4
+#define LMCP_MAX_SUBSCRIPTIONS 6
+#endif
+// Neighbours measured for network monitoring (§9.1).
+#ifndef LMCP_MAX_NEIGHBOURS
+#define LMCP_MAX_NEIGHBOURS 6
 #endif
 // Packets waiting to be transmitted.
 #ifndef LMCP_MAX_QUEUED
@@ -85,6 +91,8 @@ constexpr const char* KNOWN = "known";           // newest known identity versio
 constexpr const char* STATIC = "static";         // accepted static-route counters
 } // namespace storage
 
+constexpr std::int16_t ANY_ROUTE_SNR = INT16_MIN;
+
 // Times are milliseconds. Zero means "derive from the radio's time on air".
 struct StackSettings {
     std::uint8_t hopLimit;
@@ -96,6 +104,11 @@ struct StackSettings {
     // Wait for a route reply, and how many route requests to send.
     std::uint32_t routeWait;
     std::uint8_t routeAttempts;
+    // Route requests and replies over a weaker link are discarded, in units of
+    // 0.25 dB SNR. Use about 2.5 dB above the radio's limit for the spreading
+    // factor: -20 (-5 dB) at SF7, -30 at SF8, -40 at SF9, -50 at SF10, -60 at
+    // SF11, -70 at SF12. ANY_ROUTE_SNR turns the check off. See §6.3.
+    std::int16_t minimumRouteSnr;
     // Wait for each authentication step, and how many attempts to make.
     std::uint32_t authenticationWait;
     std::uint8_t authenticationAttempts;
@@ -113,6 +126,8 @@ struct StackSettings {
     // node with a saved Packet ID position does not wait after a restart. See §3.1.
     std::uint32_t duplicateRetention;
     MessengerSettings messaging;
+    // Measure links and serve lmcp.health to administrator nodes (§9).
+    bool monitoring;
 };
 
 StackSettings defaultStackSettings();
@@ -174,6 +189,8 @@ struct StackCore {
     StaticRouteState staticRoutes;
     Node node;
     Messenger messenger;
+    NeighbourStats neighbours[LMCP_MAX_NEIGHBOURS];
+    Monitor monitor;
 
     StackCore(Stack& owner, const IdentityRecord& identity,
               const std::uint8_t (&privateKey)[SIGNING_PRIVATE_KEY_SIZE],
@@ -198,6 +215,8 @@ public:
 
     // Loads the provisioned credentials and stored state. See storage keys.
     BeginResult begin();
+    // Before begin(): see StackSettings::minimumRouteSnr. False once started.
+    bool setMinimumRouteSnr(std::int16_t quarterDb);
     bool started() const;
     std::uint16_t nodeId() const;
     std::uint16_t networkId() const;
@@ -207,6 +226,9 @@ public:
     // Node names from provisioning, compared without case. 0 when unknown.
     std::uint16_t idOf(const char* name) const;
     const char* nameOf(std::uint16_t id) const;
+    // The known names, for listing: index runs from 0 to nameCount() - 1.
+    std::size_t nameCount() const;
+    const char* nameAt(std::size_t index, std::uint16_t& id) const;
 
     // Bench tests in one room. See Node::ignore.
     bool ignore(std::uint16_t id);
@@ -240,7 +262,15 @@ public:
     bool broadcastIdentity(const std::uint8_t* record, std::size_t size);
 
     // A packet from the radio. Call from the main loop, not an interrupt.
-    void receive(const std::uint8_t* packet, std::size_t size);
+    // rssi is in dBm and snr in units of 0.25 dB, as measured by the radio.
+    // A radio that cannot measure them passes 0, which every link passes.
+    void receive(const std::uint8_t* packet, std::size_t size,
+                 std::int16_t rssi = 0, std::int8_t snr = 0);
+
+    // This node's own health report (§9.2), for example for a monitoring
+    // application on its USB port. Starts a new lowest-SNR period.
+    bool healthReport(std::uint8_t* buffer, std::size_t capacity, std::size_t& size);
+    const Monitor* monitor() const;
     // Sends due packets and runs retries and timers. Call every few ms.
     void poll();
 
@@ -323,9 +353,14 @@ private:
     std::uint8_t hopAttempt_;
     std::uint32_t hopDeadline_;
     std::uint32_t hopWaitFor_;
+    std::uint16_t hopNextHop_;
     std::uint32_t channelRetryAt_;
 
     static bool randomThunk(void* context, std::uint8_t* buffer, std::size_t size);
+    static bool publishHealth(void* context, std::uint16_t subscriber, std::uint8_t* update,
+                              std::size_t capacity, std::size_t& size);
+    static bool administratorOnly(void* context, std::uint16_t subscriber);
+    bool transmit(const OutgoingPacket& packet);
     static bool saveSequence(void* context, std::uint32_t value);
     static bool savePacketPosition(void* context, std::uint16_t resumeAt);
     static bool saveIdentity(void* context, const IdentityRecord& record);

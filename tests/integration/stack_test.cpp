@@ -1,3 +1,4 @@
+#include "AppLink.h"
 #include "Stack.h"
 #include "internal/ByteOrder.h"
 #include "internal/monocypher/monocypher-ed25519.h"
@@ -9,6 +10,7 @@
 #include <vector>
 
 // Complete nodes built with LMCP::Stack: drone (1) -> relay (2) -> ground (3).
+// The ground station is an administrator, like the real command node.
 // The drone and the ground station are out of range of each other unless a
 // test puts all three in one room.
 namespace {
@@ -90,6 +92,10 @@ struct Air {
     std::vector<InFlight> flying;
     bool inRange[3][3] = {{false, true, false}, {true, false, true}, {false, true, false}};
     bool switchedOff[3] = {false, false, false};
+    // What the receiver's radio measures for packets from each sender:
+    // rssi[from][to] in dBm, snr[from][to] in units of 0.25 dB.
+    std::int16_t rssi[3][3] = {{0, -80, -120}, {-82, 0, -95}, {-121, -96, 0}};
+    std::int8_t snr[3][3] = {{0, 36, -40}, {34, 0, 12}, {-44, 10, 0}};
     std::uint8_t rootPrivate[64]{}, rootPublic[32]{};
     unsigned transmissions = 0;
 
@@ -97,7 +103,8 @@ struct Air {
         std::uint8_t seed[32]{};
         seed[0] = 0x51;
         crypto_ed25519_key_pair(rootPrivate, rootPublic, seed);
-        const std::uint8_t roles[3] = {LMCP::ROLE_ENDPOINT, LMCP::ROLE_RELAY, LMCP::ROLE_ENDPOINT};
+        const std::uint8_t roles[3] = {LMCP::ROLE_ENDPOINT, LMCP::ROLE_RELAY,
+                                       LMCP::ROLE_ENDPOINT | LMCP::ROLE_ADMINISTRATOR};
         const char* names[3] = {"drone", "relay", "ground"};
         std::vector<std::uint8_t> nameList;
         for (unsigned i = 0; i < 3; ++i) {
@@ -133,10 +140,13 @@ struct Air {
         }
     }
 
+    // Boards on one bench hear each other well.
     void allInOneRoom() {
         for (auto& row : inRange)
             for (bool& cell : row) cell = true;
         for (unsigned i = 0; i < 3; ++i) inRange[i][i] = false;
+        snr[0][2] = snr[2][0] = 30;
+        rssi[0][2] = rssi[2][0] = -70;
     }
 
     void send(unsigned from, const std::uint8_t* packet, std::size_t size) {
@@ -204,7 +214,8 @@ struct Mesh {
             for (const InFlight& packet : arrived)
                 for (unsigned to = 0; to < 3; ++to)
                     if (air.inRange[packet.from][to] && !air.switchedOff[to])
-                        stacks[to]->receive(packet.bytes.data(), packet.bytes.size());
+                        stacks[to]->receive(packet.bytes.data(), packet.bytes.size(),
+                                            air.rssi[packet.from][to], air.snr[packet.from][to]);
             for (unsigned i = 0; i < 3; ++i)
                 if (!air.switchedOff[i]) stacks[i]->poll();
         }
@@ -576,6 +587,253 @@ void test_identity_update_ends_sessions_on_both_sides() {
     TEST_ASSERT_TRUE(mesh.drone.isConnected(3));
 }
 
+const LMCP::NeighbourStats* neighbour(const LMCP::NeighbourStats* list, std::size_t count, std::uint16_t id) {
+    for (std::size_t i = 0; i < count; ++i)
+        if (list[i].active && list[i].nodeId == id) return &list[i];
+    return nullptr;
+}
+
+void test_health_reports_reach_an_administrator() {
+    Mesh mesh;
+    mesh.begin();
+    TEST_ASSERT_TRUE(mesh.ground.subscribe(1, LMCP::HEALTH_TOPIC, 10000, 60000));
+    mesh.run(35000);
+    const Recorded* update = mesh.lastMessage(2, LMCP::MessageEventType::Update);
+    TEST_ASSERT_NOT_NULL(update);
+    LMCP::HealthReport report{};
+    TEST_ASSERT_TRUE(LMCP::readHealthReport(update->data.data(), update->data.size(), report));
+    TEST_ASSERT_EQUAL_UINT8(1, report.version);
+    TEST_ASSERT_TRUE(report.uptime >= 20 && report.uptime <= 35);
+    TEST_ASSERT_TRUE(report.counters.packetsSent > 0);
+    TEST_ASSERT_TRUE(report.counters.airtime > 0);
+
+    // The drone reaches the ground station in two hops through the relay.
+    bool route = false;
+    for (std::uint8_t i = 0; i < report.routeCount; ++i)
+        route |= report.routes[i].destinationId == 3 && report.routes[i].nextHopId == 2 &&
+                 report.routes[i].hopCount == 2;
+    TEST_ASSERT_TRUE(route);
+
+    // It hears only the relay, with the signal the simulated radio measured.
+    TEST_ASSERT_EQUAL_UINT8(1, report.neighbourCount);
+    const LMCP::NeighbourStats& relay = report.neighbours[0];
+    TEST_ASSERT_EQUAL_UINT16(2, relay.nodeId);
+    TEST_ASSERT_TRUE(relay.packetsHeard > 0);
+    TEST_ASSERT_EQUAL_INT32(-82 * static_cast<std::int32_t>(relay.packetsHeard), relay.rssiTotal);
+    TEST_ASSERT_EQUAL_INT32(34 * static_cast<std::int32_t>(relay.packetsHeard), relay.snrTotal);
+    TEST_ASSERT_TRUE(relay.lastHeard <= 10);
+    TEST_ASSERT_TRUE(relay.hopSends > 0);
+    TEST_ASSERT_TRUE(relay.hopTransmissions >= relay.hopSends);
+    TEST_ASSERT_EQUAL_UINT32(0, relay.hopFailures);
+    TEST_ASSERT_EQUAL_UINT32(0, report.counters.securityDrops);
+
+    // A report fits one PUBLISH: the fixed part, one route, one neighbour.
+    TEST_ASSERT_TRUE(update->data.size() <= LMCP::MAX_MESSAGE_CONTENT_SIZE);
+}
+
+void test_health_is_only_for_administrators() {
+    Mesh mesh;
+    mesh.begin();
+    // The relay is not an administrator, so the drone refuses it.
+    TEST_ASSERT_TRUE(mesh.relay.subscribe(1, LMCP::HEALTH_TOPIC, 10000, 60000));
+    mesh.run(20000);
+    const Recorded* refused = mesh.lastMessage(1, LMCP::MessageEventType::SubscriptionRefused);
+    TEST_ASSERT_NOT_NULL(refused);
+    TEST_ASSERT_TRUE(refused->status == LMCP::ResponseStatus::Refused);
+    TEST_ASSERT_EQUAL_UINT(0, mesh.updates(1));
+
+    // Applications cannot offer the reserved topic, in any case.
+    TEST_ASSERT_FALSE(mesh.drone.offer("lmcp.health", nullptr, publishAltitude, nullptr));
+    TEST_ASSERT_FALSE(mesh.drone.offer("LMCP.Health", nullptr, publishAltitude, nullptr));
+}
+
+void test_monitoring_measures_overheard_links_and_failures() {
+    Mesh mesh;
+    mesh.air.allInOneRoom();
+    mesh.begin();
+    const std::uint8_t reading[] = {1};
+    TEST_ASSERT_TRUE(mesh.drone.send(3, reading, sizeof(reading)));
+    mesh.run(10000);
+    // The drone talks to the ground station directly; the relay still hears
+    // both, so the unused links are measured too.
+    const LMCP::Monitor* relay = mesh.relay.monitor();
+    TEST_ASSERT_NOT_NULL(relay);
+    const LMCP::NeighbourStats* drone = neighbour(relay->neighbours(), relay->capacity(), 1);
+    const LMCP::NeighbourStats* ground = neighbour(relay->neighbours(), relay->capacity(), 3);
+    TEST_ASSERT_NOT_NULL(drone);
+    TEST_ASSERT_NOT_NULL(ground);
+    TEST_ASSERT_TRUE(drone->packetsHeard > 0);
+    TEST_ASSERT_EQUAL_INT32(-80 * static_cast<std::int32_t>(drone->packetsHeard), drone->rssiTotal);
+    TEST_ASSERT_EQUAL_UINT32(0, drone->hopSends);  // the relay never sent to it
+    TEST_ASSERT_TRUE(mesh.drone.monitor()->counters().routeDiscoveries >= 1);
+
+    // The ground station switches off: the drone's hops to it fail.
+    mesh.air.switchedOff[2] = true;
+    TEST_ASSERT_TRUE(mesh.drone.send(3, reading, sizeof(reading)));
+    mesh.run(20000);
+    const LMCP::Monitor* own = mesh.drone.monitor();
+    const LMCP::NeighbourStats* lost = neighbour(own->neighbours(), own->capacity(), 3);
+    TEST_ASSERT_NOT_NULL(lost);
+    TEST_ASSERT_TRUE(lost->hopFailures >= 1);
+    TEST_ASSERT_TRUE(lost->hopTransmissions > lost->hopSends);
+    TEST_ASSERT_TRUE(own->counters().packetsSent > 0);
+}
+
+// An application on a node's USB port, seen through AppLink.
+struct App {
+    std::vector<std::string> lines;
+    std::vector<Recorded>* events = nullptr;
+    LMCP::AppLink* link = nullptr;
+
+    static void write(void* context, const char* line, std::size_t length) {
+        static_cast<App*>(context)->lines.emplace_back(line, length);
+    }
+    static void event(void* context, const LMCP::StackEvent& event) {
+        App& app = *static_cast<App*>(context);
+        record(app.events, event);
+        app.link->event(event);
+    }
+    const std::string* find(const std::string& start) const {
+        for (auto it = lines.rbegin(); it != lines.rend(); ++it)
+            if (it->compare(0, start.size(), start) == 0) return &*it;
+        return nullptr;
+    }
+};
+
+std::vector<std::uint8_t> hexData(const std::string& line) {
+    std::vector<std::uint8_t> bytes;
+    const std::size_t at = line.find(" data=");
+    if (at == std::string::npos) return bytes;
+    for (std::size_t i = at + 6; i + 1 < line.size() && line[i] != ' '; i += 2)
+        bytes.push_back(static_cast<std::uint8_t>(std::stoul(line.substr(i, 2), nullptr, 16)));
+    return bytes;
+}
+
+void test_app_link_reports_health_and_carries_data() {
+    Mesh mesh;
+    mesh.begin();
+    App groundApp, droneApp;
+    LMCP::AppLink groundLink(mesh.ground, App::write, &groundApp);
+    LMCP::AppLink droneLink(mesh.drone, App::write, &droneApp);
+    groundApp.events = &mesh.events[2];
+    groundApp.link = &groundLink;
+    droneApp.events = &mesh.events[0];
+    droneApp.link = &droneLink;
+    mesh.ground.onEvent(App::event, &groundApp);
+    mesh.drone.onEvent(App::event, &droneApp);
+
+    // Lines that are not for the application are left to provisioning.
+    TEST_ASSERT_FALSE(groundLink.handle("LMCP INFO"));
+    TEST_ASSERT_FALSE(groundLink.handle("hello"));
+    // Nothing is reported before the application attaches.
+    TEST_ASSERT_TRUE(groundLink.handle("LMCP ATTACH"));
+    TEST_ASSERT_EQUAL_STRING("LMCP ATTACHED v1 node=3 net=1234", groundApp.lines.back().c_str());
+    TEST_ASSERT_TRUE(droneLink.handle("LMCP ATTACH"));
+    TEST_ASSERT_TRUE(groundLink.handle("LMCP NAMES?"));
+    const std::size_t n = groundApp.lines.size();
+    TEST_ASSERT_EQUAL_STRING("LMCP NAME id=1 name=drone", groundApp.lines[n - 4].c_str());
+    TEST_ASSERT_EQUAL_STRING("LMCP NAME id=3 name=ground", groundApp.lines[n - 2].c_str());
+    TEST_ASSERT_EQUAL_STRING("LMCP OK", groundApp.lines[n - 1].c_str());
+
+    // The node's own report, straight away.
+    TEST_ASSERT_TRUE(groundLink.handle("LMCP HEALTH"));
+    LMCP::HealthReport report{};
+    std::vector<std::uint8_t> own = hexData(groundApp.lines.back());
+    TEST_ASSERT_EQUAL_STRING_LEN("LMCP HEALTH node=3 data=", groundApp.lines.back().c_str(), 24);
+    TEST_ASSERT_TRUE(LMCP::readHealthReport(own.data(), own.size(), report));
+
+    // The drone's reports through the mesh.
+    TEST_ASSERT_TRUE(groundLink.handle("LMCP SUBSCRIBE to=1 topic=lmcp.health every=10000"));
+    TEST_ASSERT_EQUAL_STRING("LMCP OK", groundApp.lines.back().c_str());
+    mesh.run(25000);
+    TEST_ASSERT_NOT_NULL(groundApp.find("LMCP CONNECTED peer=1"));
+    const std::string* started = groundApp.find("LMCP SUBSCRIBED from=1 topic=1558 every=10000");
+    TEST_ASSERT_NOT_NULL(started);
+    const std::string* publish = groundApp.find("LMCP PUBLISH from=1 topic=1558 seq=");
+    TEST_ASSERT_NOT_NULL(publish);
+    std::vector<std::uint8_t> drone = hexData(*publish);
+    TEST_ASSERT_TRUE(LMCP::readHealthReport(drone.data(), drone.size(), report));
+    TEST_ASSERT_EQUAL_UINT16(2, report.neighbours[0].nodeId);
+
+    // A ping and a confirmed message, which the drone's application receives.
+    TEST_ASSERT_TRUE(groundLink.handle("LMCP PING to=1"));
+    TEST_ASSERT_EQUAL_STRING("LMCP OK", groundApp.lines.back().c_str());
+    TEST_ASSERT_TRUE(groundLink.handle("LMCP SEND to=1 data=01686921"));
+    TEST_ASSERT_EQUAL_STRING("LMCP OK", groundApp.lines.back().c_str());
+    mesh.run(10000);
+    const std::string* pong = groundApp.find("LMCP PONG from=1 result=ok ms=");
+    TEST_ASSERT_NOT_NULL(pong);
+    TEST_ASSERT_NOT_NULL(groundApp.find("LMCP DELIVERY to=1 result=ok"));
+    TEST_ASSERT_NOT_NULL(droneApp.find("LMCP RECV from=3 data=01686921"));
+
+    // Unsubscribing ends the reports.
+    TEST_ASSERT_TRUE(groundLink.handle("LMCP UNSUBSCRIBE to=1 topic=lmcp.health"));
+    TEST_ASSERT_EQUAL_STRING("LMCP OK", groundApp.lines.back().c_str());
+}
+
+void test_app_link_refuses_bad_commands() {
+    Mesh mesh;
+    mesh.begin();
+    App app;
+    LMCP::AppLink link(mesh.ground, App::write, &app);
+    const char* bad[] = {
+        "LMCP SEND to=1",                 // no data
+        "LMCP SEND to=1 data=abc",        // odd length
+        "LMCP SEND to=1 data=zz",
+        "LMCP SEND to=0 data=00",
+        "LMCP SEND to=65535 data=00",
+        "LMCP PING",
+        "LMCP PING to=x",
+        "LMCP SUBSCRIBE to=1 topic=lmcp.health",
+        "LMCP SUBSCRIBE to=1 topic=lmcp.health every=0",
+        "LMCP SUBSCRIBE to=1 every=1000",
+        "LMCP SUBSCRIBE to=1 topic=t every=1000 lease=x",
+    };
+    for (const char* line : bad) {
+        TEST_ASSERT_TRUE_MESSAGE(link.handle(line), line);
+        TEST_ASSERT_EQUAL_STRING_MESSAGE("LMCP ERROR format", app.lines.back().c_str(), line);
+    }
+    // Too long for one packet.
+    std::string tooLong = "LMCP SEND to=1 data=" + std::string(2 * (LMCP::MAX_APPLICATION_DATA_SIZE + 1), '0');
+    TEST_ASSERT_TRUE(link.handle(tooLong.c_str()));
+    TEST_ASSERT_EQUAL_STRING("LMCP ERROR format", app.lines.back().c_str());
+    // One ping at a time.
+    TEST_ASSERT_TRUE(link.handle("LMCP PING to=1"));
+    TEST_ASSERT_TRUE(link.handle("LMCP PING to=1"));
+    TEST_ASSERT_EQUAL_STRING("LMCP ERROR busy", app.lines.back().c_str());
+    // Not attached: no reports.
+    mesh.run(15000);
+    TEST_ASSERT_NULL(app.find("LMCP PONG"));
+}
+
+void test_routes_avoid_weak_links() {
+    for (int check = 0; check < 2; ++check) {
+        LMCP::StackSettings settings = fastSettings();
+        if (check == 1) settings.minimumRouteSnr = LMCP::ANY_ROUTE_SNR;
+        Mesh mesh(settings);
+        mesh.air.allInOneRoom();
+        // The drone and the ground station hear each other, but only just.
+        mesh.air.snr[0][2] = mesh.air.snr[2][0] = -32;  // -8 dB
+        mesh.begin();
+        const std::uint8_t reading[] = {3};
+        TEST_ASSERT_TRUE(mesh.drone.send(3, reading, sizeof(reading)));
+        mesh.run(15000);
+        TEST_ASSERT_NOT_NULL(mesh.last(2, LMCP::StackEventType::Data));
+        const LMCP::RouteEntry* route = mesh.drone.node()->routes().select(3);
+        TEST_ASSERT_NOT_NULL(route);
+        if (check == 0) {
+            // The weak link is not used: two hops through the relay.
+            TEST_ASSERT_EQUAL_UINT16(2, route->nextHopId);
+            TEST_ASSERT_EQUAL_UINT8(2, route->hopCount);
+            TEST_ASSERT_TRUE(mesh.ground.monitor()->counters().otherDrops > 0);
+        } else {
+            // Without the check, the fewest hops win.
+            TEST_ASSERT_EQUAL_UINT16(3, route->nextHopId);
+            TEST_ASSERT_EQUAL_UINT8(1, route->hopCount);
+        }
+    }
+}
+
 void test_confirmed_send_reports_delivery() {
     Mesh mesh;
     mesh.begin();
@@ -748,5 +1006,11 @@ int main() {
     RUN_TEST(test_sessions_in_use_are_renewed_before_they_expire);
     RUN_TEST(test_idle_sessions_are_left_to_expire);
     RUN_TEST(test_subscription_survives_a_lost_session);
+    RUN_TEST(test_health_reports_reach_an_administrator);
+    RUN_TEST(test_health_is_only_for_administrators);
+    RUN_TEST(test_monitoring_measures_overheard_links_and_failures);
+    RUN_TEST(test_app_link_reports_health_and_carries_data);
+    RUN_TEST(test_app_link_refuses_bad_commands);
+    RUN_TEST(test_routes_avoid_weak_links);
     return UNITY_END();
 }

@@ -62,12 +62,16 @@ using RequestHandler = ResponseStatus (*)(void* context, std::uint16_t peer,
 using PublishHandler = bool (*)(void* context, std::uint16_t subscriber,
                                 std::uint8_t* update, std::size_t capacity, std::size_t& size);
 
+// Decides whether a peer may subscribe; a refused peer gets status Refused.
+using SubscriberCheck = bool (*)(void* context, std::uint16_t subscriber);
+
 struct OfferedTopic {
     const char* name;
     std::uint16_t id;
     RequestHandler onRequest;
     PublishHandler onPublish;
     void* context;
+    SubscriberCheck maySubscribe;  // nullptr: any authenticated peer
 };
 
 struct OutstandingRequest {
@@ -171,7 +175,7 @@ public:
     // Offers a topic to peers. Refuses a full table, a name already offered,
     // or a different name with the same Topic value. See §8.2.
     bool offer(const char* name, RequestHandler onRequest, PublishHandler onPublish,
-               void* context);
+               void* context, SubscriberCheck maySubscribe = nullptr);
 
     bool request(std::uint16_t peer, const char* topic, const std::uint8_t* content,
                  std::size_t size, std::uint32_t now);

@@ -34,10 +34,12 @@ StackSettings defaultStackSettings() {
     settings.hopLimit = 4;
     settings.hopAttempts = 3;
     settings.routeAttempts = 3;
+    settings.minimumRouteSnr = -20;  // -5 dB: SF7 with 2.5 dB to spare
     settings.authenticationAttempts = 3;
     settings.sessionLifetime = 3600000;
     settings.duplicateRetention = 20000;
     settings.messaging = defaultMessengerSettings();
+    settings.monitoring = true;
     return settings;
 }
 
@@ -63,7 +65,8 @@ StackCore::StackCore(Stack& owner, const IdentityRecord& identity,
       messenger(node, &Stack::messengerTransmit, &owner, &Stack::messengerEvent, &owner,
                 topics, LMCP_MAX_TOPICS, requests, LMCP_MAX_REQUESTS,
                 published, LMCP_MAX_SUBSCRIBERS, subscribed, LMCP_MAX_SUBSCRIPTIONS,
-                settings.messaging) {
+                settings.messaging),
+      neighbours(), monitor(neighbours, LMCP_MAX_NEIGHBOURS) {
     // The objects above keep pointers to these arrays; fill them before use.
     std::memcpy(signingKey, privateKey, sizeof(signingKey));
     std::memcpy(rootKey, root, sizeof(rootKey));
@@ -88,7 +91,7 @@ Stack::Stack(Platform& platform, const StackSettings& settings)
       events_(nullptr), eventContext_(nullptr), names_{}, nameCount_(0), waiting_{},
       links_{}, delivery_{}, ping_{}, activity_{}, queue_{}, authenticatingPeer_(0), authenticationAttempt_(0),
       authenticationDeadline_(0), sentAutho_(false), awaitingHop_(false), hopAttempt_(0),
-      hopDeadline_(0), hopWaitFor_(0), channelRetryAt_(0) {}
+      hopDeadline_(0), hopWaitFor_(0), hopNextHop_(0), channelRetryAt_(0) {}
 
 Stack::~Stack() {
     if (core_ != nullptr) core_->~StackCore();
@@ -187,10 +190,46 @@ BeginResult Stack::begin() {
         core_ = nullptr;
         return BeginResult::InvalidSettings;
     }
+    core_->monitor.start(platform_.now());
+    if (settings_.monitoring)
+        core_->messenger.offer(HEALTH_TOPIC, nullptr, &Stack::publishHealth, this, &Stack::administratorOnly);
     return BeginResult::Ok;
 }
 
+// Network monitoring. See §9.
+bool Stack::publishHealth(void* context, std::uint16_t, std::uint8_t* update,
+                          std::size_t capacity, std::size_t& size) {
+    return static_cast<Stack*>(context)->healthReport(update, capacity, size);
+}
+
+// Reports reveal the network's layout, so only administrators get them. See §9.2.
+bool Stack::administratorOnly(void* context, std::uint16_t subscriber) {
+    const Stack& stack = *static_cast<Stack*>(context);
+    const KnownIdentity* known = stack.core_->identities.find(subscriber);
+    return known != nullptr && (known->roles & ROLE_ADMINISTRATOR) != 0;
+}
+
+bool Stack::healthReport(std::uint8_t* buffer, std::size_t capacity, std::size_t& size) {
+    if (core_ == nullptr) return false;
+    if (capacity > MAX_MESSAGE_CONTENT_SIZE) capacity = MAX_MESSAGE_CONTENT_SIZE;
+    return core_->monitor.writeReport(platform_.now(), core_->routes, LMCP_MAX_ROUTES, buffer, capacity, size);
+}
+
+const Monitor* Stack::monitor() const { return core_ != nullptr ? &core_->monitor : nullptr; }
+
+bool Stack::transmit(const OutgoingPacket& packet) {
+    if (!platform_.transmit(packet.bytes, packet.size)) return false;
+    core_->monitor.transmitted(platform_.timeOnAir(packet.size));
+    return true;
+}
+
 bool Stack::started() const { return core_ != nullptr; }
+
+bool Stack::setMinimumRouteSnr(std::int16_t quarterDb) {
+    if (core_ != nullptr) return false;
+    settings_.minimumRouteSnr = quarterDb;
+    return true;
+}
 std::uint16_t Stack::nodeId() const { return core_ != nullptr ? core_->record.nodeId : 0; }
 std::uint16_t Stack::networkId() const { return core_ != nullptr ? core_->record.networkId : 0; }
 Node* Stack::node() { return core_ != nullptr ? &core_->node : nullptr; }
@@ -229,6 +268,14 @@ const char* Stack::nameOf(std::uint16_t id) const {
     for (std::size_t i = 0; i < nameCount_; ++i)
         if (names_[i].id == id) return names_[i].text;
     return nullptr;
+}
+
+std::size_t Stack::nameCount() const { return nameCount_; }
+
+const char* Stack::nameAt(std::size_t index, std::uint16_t& id) const {
+    if (index >= nameCount_) return nullptr;
+    id = names_[index].id;
+    return names_[index].text;
 }
 
 bool Stack::broadcastIdentity(const std::uint8_t* bytes, std::size_t size) {
@@ -355,6 +402,7 @@ bool Stack::enqueue(const OutgoingPacket& packet, std::uint32_t delay) {
         item.active = true;
         return true;
     }
+    if (core_ != nullptr) ++core_->monitor.counters().otherDrops;  // queue full
     return false;
 }
 
@@ -378,13 +426,15 @@ bool Stack::queuedForward(const std::uint8_t* packet, std::size_t size) const {
 }
 
 bool Stack::sendNow(const OutgoingPacket& packet, std::uint32_t now) {
-    if (!platform_.transmit(packet.bytes, packet.size)) return false;
+    if (!transmit(packet)) return false;
     const MessageType type = typeOf(packet);
     const bool hopAcked = type == MessageType::DATA || type == MessageType::RREP ||
                           type == MessageType::PING || type == MessageType::PONG;
     if (hopAcked && core_->node.rememberSent(packet)) {
         awaitingHop_ = true;
         hopAttempt_ = 1;
+        hopNextHop_ = detail::readUint16(packet.bytes + 8);
+        core_->monitor.hopSent(hopNextHop_, now);
         // The next hop's forward is the same size, so wait for that too. See §5.3.3.
         hopWaitFor_ = settings_.hopWait != 0 ? settings_.hopWait
             : 2 * platform_.timeOnAir(packet.size) + platform_.timeOnAir(19) +
@@ -411,6 +461,7 @@ void Stack::runQueue(std::uint32_t now) {
     }
     if (next == nullptr) return;
     if (platform_.channelBusy()) {
+        ++core_->monitor.counters().channelBusy;
         // Wait a random time before checking again. See §3.5.
         channelRetryAt_ = now + 20 + randomBelow(platform_.timeOnAir(MAX_PACKET_SIZE) / 2 + 1);
         return;
@@ -424,10 +475,14 @@ void Stack::runHopWait(std::uint32_t now) {
     OutgoingPacket retry{};
     if (hopAttempt_ < settings_.hopAttempts && core_->node.retryPending(retry)) {
         if (platform_.channelBusy()) {
+            ++core_->monitor.counters().channelBusy;
             hopDeadline_ = now + 20 + randomBelow(platform_.timeOnAir(MAX_PACKET_SIZE) / 2 + 1);
             return;
         }
-        if (platform_.transmit(retry.bytes, retry.size)) ++hopAttempt_;
+        if (transmit(retry)) {
+            ++hopAttempt_;
+            core_->monitor.hopRetransmitted(hopNextHop_, now);
+        }
         hopDeadline_ = now + hopWaitFor_;
         return;
     }
@@ -437,6 +492,7 @@ void Stack::runHopWait(std::uint32_t now) {
                      header.sourceId == core_->record.nodeId;
     core_->node.failPending();
     awaitingHop_ = false;
+    core_->monitor.hopFailed(hopNextHop_, now);
     if (own) {
         core_->messenger.dropSubscriber(header.destinationId);
         emit(StackEventType::SendFailed, header.destinationId, nullptr, 0, SendError::NoRoute);
@@ -654,6 +710,8 @@ void Stack::runSessions(std::uint32_t now) {
 }
 
 bool Stack::offer(const char* topic, RequestHandler onRequest, PublishHandler onPublish, void* context) {
+    // lmcp.health is reserved for network monitoring, even when it is off. See §9.2.
+    if (topic == nullptr || topicId(topic) == HEALTH_TOPIC_ID) return false;
     return core_ != nullptr && core_->messenger.offer(topic, onRequest, onPublish, context);
 }
 
@@ -719,6 +777,7 @@ void Stack::runLinks(std::uint32_t now) {
             // Find a route. See §6.2.
             if (entry.state == LinkState::Discovering && !timeReached(now, entry.deadline)) continue;
             if (entry.state == LinkState::Discovering && entry.attempts >= settings_.routeAttempts) {
+                ++core_->monitor.counters().discoveryFailures;
                 fail(peer, SendError::NoRoute);
                 continue;
             }
@@ -728,6 +787,7 @@ void Stack::runLinks(std::uint32_t now) {
                 continue;
             }
             enqueue(request, 0);
+            if (entry.state != LinkState::Discovering) ++core_->monitor.counters().routeDiscoveries;
             entry.attempts = entry.state == LinkState::Discovering ? entry.attempts + 1 : 1;
             entry.state = LinkState::Discovering;
             entry.deadline = now + settings_.routeWait;
@@ -767,17 +827,38 @@ void Stack::runLinks(std::uint32_t now) {
     }
 }
 
-void Stack::receive(const std::uint8_t* packet, std::size_t size) {
+void Stack::receive(const std::uint8_t* packet, std::size_t size, std::int16_t rssi, std::int8_t snr) {
     if (core_ == nullptr || packet == nullptr || size < HEADER_SIZE || size > MAX_PACKET_SIZE) return;
     const std::uint32_t now = platform_.now();
     Node& node = core_->node;
     OutgoingPacket outputs[2]{};
     std::uint8_t plaintext[MAX_ENCRYPTED_BODY_SIZE];
+    // Every packet heard from another node of this network, also those for
+    // another next hop, measures the link to its current sender. See §9.1.
+    PacketHeader heard{};
+    const bool measured = checkPacketFormat(packet, size, core_->record.networkId, heard) == PacketFormatResult::Ok &&
+                          heard.currentSenderId != core_->record.nodeId && !node.isIgnoring(heard.currentSenderId);
+    if (measured) {
+        core_->monitor.heard(heard.currentSenderId, rssi, snr, now);
+        // Routes are built only from links that work. See §6.3.
+        const MessageType type = static_cast<MessageType>(heard.messageType);
+        std::int16_t recent = snr;
+        core_->monitor.recentSnr(heard.currentSenderId, recent);
+        if ((type == MessageType::RREQ || type == MessageType::RREP) &&
+            settings_.minimumRouteSnr != ANY_ROUTE_SNR &&
+            (snr < settings_.minimumRouteSnr || recent < settings_.minimumRouteSnr)) {
+            ++core_->monitor.counters().otherDrops;
+            return;
+        }
+    }
     const std::uint16_t sender = detail::readUint16(packet + 4);
     const bool hadSession = node.sessionWith(sender) != nullptr;
     const ReceiveOutcome outcome = node.receive(packet, size, now, queuedForward(packet, size),
                                                 outputs, plaintext, sizeof(plaintext));
     if (outcome.check == ProcessResult::Ignored) return;
+    if (outcome.check == ProcessResult::SecurityFailed || outcome.check == ProcessResult::TooOld ||
+        outcome.check == ProcessResult::MissingSession)
+        ++core_->monitor.counters().securityDrops;
     if (outcome.hopAcknowledged) awaitingHop_ = false;
     const std::uint16_t source = detail::readUint16(packet + 4);
     for (std::uint8_t i = 0; i < outcome.outgoingCount; ++i) {
@@ -786,7 +867,8 @@ void Stack::receive(const std::uint8_t* packet, std::size_t size) {
         const bool forward = out.size >= HEADER_SIZE &&
             detail::readUint16(out.bytes + 4) != core_->record.nodeId;
         // Nodes that heard the same broadcast must not forward it at once. See §3.5.
-        enqueue(out, broadcast && forward ? randomBelow(settings_.forwardDelay + 1) : 0);
+        if (enqueue(out, broadcast && forward ? randomBelow(settings_.forwardDelay + 1) : 0) && forward)
+            ++core_->monitor.counters().packetsForwarded;
         if (typeOf(out) == MessageType::AUTHO && source == authenticatingPeer_) sentAutho_ = true;
     }
     if (outcome.sessionEstablished) {

@@ -21,6 +21,8 @@ add_lmcp_mbedtls()
 set(LMCP_CXX_SOURCES
   src/LMCP.cpp
   src/Messaging.cpp
+  src/Monitoring.cpp
+  src/AppLink.cpp
   src/Stack.cpp
   src/Provisioning.cpp
   src/internal/KeystreamRandom.cpp
@@ -73,6 +75,11 @@ endif()
 if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/lmcp_authentication_fixture.cpp")
   add_executable(lmcp_authentication_fixture tests/integration/fixtures/lmcp_authentication_fixture.cpp)
   target_link_libraries(lmcp_authentication_fixture PRIVATE lmcp)
+endif()
+# A simulated four-node mesh in real time, for developing the lmcp app.
+if(BUILD_TESTING AND NOT WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/lmcp_mesh_fixture.cpp")
+  add_executable(lmcp_mesh_fixture tests/integration/fixtures/lmcp_mesh_fixture.cpp)
+  target_link_libraries(lmcp_mesh_fixture PRIVATE lmcp)
 endif()
 if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/lmcp_board_fixture.cpp")
   add_executable(lmcp_board_fixture tests/integration/fixtures/lmcp_board_fixture.cpp)
@@ -156,6 +163,9 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/packet_test.cpp")
     add_test(NAME node_exchange_integration_test COMMAND node_exchange_integration_test)
     lmcp_add_psa_test(node_exchange_integration_test tests/integration/node_exchange_test.cpp)
   endif()
+  add_executable(monitoring_test tests/monitoring_test.cpp)
+  target_link_libraries(monitoring_test PRIVATE lmcp unity)
+  add_test(NAME monitoring_test COMMAND monitoring_test)
   add_executable(messaging_test tests/messaging_test.cpp)
   target_link_libraries(messaging_test PRIVATE lmcp unity)
   add_test(NAME messaging_test COMMAND messaging_test)

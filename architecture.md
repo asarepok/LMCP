@@ -708,6 +708,12 @@ These tables show only the entries created by this example.
 
 Each node maintains a 4-byte destination sequence number. It increases the number once when creating a new `RREQ` or `RREP`; retransmissions and forwarding keep the original number. It MUST retain the sequence number across restarts and MUST NOT wrap it. Nodes use the number to tell which routing information is newer.
 
+**Link quality.** Dynamic routes are chosen by hop count. Without a quality check, a single `RREQ` that happened to cross a barely usable link would make that link part of a route, because the route through it has fewer hops. Packets on that route would then often be lost.
+
+A node MUST discard an `RREQ` or `RREP` received over a link that is too weak. A link is too weak when the SNR of that packet, or the node's recent average SNR for the transmitting node, is below the network's minimum route SNR. The transmitting node is the packet's Current Sender ID. The recent average gives more weight to the latest packets; the implementation chooses the weighting. A discarded `RREQ` is not processed or forwarded. A discarded `RREP` is not processed or forwarded and receives no `HACK`, so its sender treats the link as failed.
+
+All nodes in a network SHOULD use the same minimum route SNR. The deployment chooses it for its spreading factor. A value 2.5 dB above the lowest SNR at which the radio can receive is a reasonable default; [Assessing the Network](#93-assessing-the-network) lists these limits for the SX127x family. A node that can be reached only through links below the minimum is unreachable rather than unreliable. Network monitoring shows such links.
+
 When choosing between dynamic routes to the same destination, a node:
 
 1. Prefers the route with the highest destination sequence number, which indicates newer routing information.
@@ -913,7 +919,7 @@ A node keeps a fixed number of neighbours, chosen by the implementation. When th
 | Packets received | Packets recorded as described above. |
 | Packets forwarded | Packets this node forwarded for other nodes. |
 | Security drops | Received packets discarded by the [security checks](#34-checking-received-packets). |
-| Other drops | Packets discarded for other reasons, such as a full queue or a relay with no route. |
+| Other drops | Packets discarded for other reasons, such as a full queue, a relay with no route, or a route request or reply over a weak link (see [Dynamic Route Discovery](#63-dynamic-route-discovery)). |
 | Route discoveries | Route discoveries this node started. |
 | Discovery failures | Route discoveries that ended without a route. |
 | Airtime | Total transmission time, in milliseconds. |
@@ -957,7 +963,7 @@ A neighbour entry contains:
 
 RSSI total and SNR total wrap like the counters. Lowest SNR is `-128` when no packet was recorded since the previous report. Seconds since last heard stops at `65535`.
 
-A report MUST fit in one `PUBLISH`. With the 4-byte message header, the report can be up to 219 bytes. If all routes and neighbours do not fit, the node includes the neighbours heard most recently and the routes it used most recently, as many as fit, and sets Route count and Neighbour count to the entries included. The fixed fields use 43 bytes.
+A report MUST fit in one `PUBLISH`. With the 4-byte message header, the report can be up to 219 bytes. If all routes and neighbours do not fit, the node includes as many routes as fit, then the neighbours heard most recently, as many as fit in the remaining space. It sets Route count and Neighbour count to the entries included. The fixed fields use 43 bytes.
 
 ### 9.3 Assessing the Network
 

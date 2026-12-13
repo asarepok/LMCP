@@ -106,7 +106,7 @@ Messenger::Messenger(Node& node, Transmit transmit, void* transmitContext,
 }
 
 bool Messenger::offer(const char* name, RequestHandler onRequest, PublishHandler onPublish,
-                      void* context) {
+                      void* context, SubscriberCheck maySubscribe) {
     if (name == nullptr || *name == '\0' || (onRequest == nullptr && onPublish == nullptr))
         return false;
     const std::uint16_t id = topicId(name);
@@ -120,7 +120,7 @@ bool Messenger::offer(const char* name, RequestHandler onRequest, PublishHandler
         }
     }
     if (free == nullptr) return false;
-    *free = {name, id, onRequest, onPublish, context};
+    *free = {name, id, onRequest, onPublish, context, maySubscribe};
     return true;
 }
 
@@ -322,6 +322,12 @@ void Messenger::handleSubscribe(std::uint16_t from, const AppMessage& message, s
     const OfferedTopic* topic = findTopic(message.topic);
     if (topic == nullptr || topic->onPublish == nullptr) {
         respond(from, message.topic, message.token, ResponseStatus::UnknownTopic, nullptr, 0, now);
+        return;
+    }
+    if (topic->maySubscribe != nullptr && !topic->maySubscribe(topic->context, from)) {
+        // A renewal from a peer that lost permission ends its subscription.
+        if (PublisherSubscription* existing = findPublished(from, message.topic)) existing->active = false;
+        respond(from, message.topic, message.token, ResponseStatus::Refused, nullptr, 0, now);
         return;
     }
     SubscribeTerms requested{};

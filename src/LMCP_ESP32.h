@@ -31,6 +31,7 @@
 
 #include <functional>
 
+#include "AppLink.h"
 #include "Provisioning.h"
 #include "Stack.h"
 #include "internal/KeystreamRandom.h"
@@ -143,6 +144,10 @@ public:
     // depends on the board chosen in Tools > Board. LMCP releases the pin while
     // the LED is off, so LEDs lit by HIGH or by LOW both work. Call before begin().
     void statusLed(std::uint8_t pin = LMCP_BUILTIN_LED);
+    // Routes use only links with at least this SNR, in dB; every node must use
+    // the same value. The default, -5 dB, suits SF7. Use -7.5 at SF8, -10 at
+    // SF9, -12.5 at SF10, -15 at SF11 and -17.5 at SF12. Call before begin().
+    void minimumRouteSnr(float dB);
     bool isProvisioned() const;
     // Call from loop() as often as possible.
     void loop();
@@ -152,6 +157,8 @@ public:
     const char* name() const;
     // A node's ID from its name, ignoring case; 0 when unknown.
     std::uint16_t idOf(const char* nodeName) const;
+    // A node's name from its ID, or nullptr when this board does not know it.
+    const char* nameOf(std::uint16_t id) const;
 
     // Bench tests with every node in one room: never hear this node directly.
     bool ignore(const char* nodeName);
@@ -230,6 +237,7 @@ private:
     LMCP::KeystreamRandom random_;
     LMCP::Provisioner provisioner_;
     LMCP::Stack stack_;
+    LMCP::AppLink appLink_;
     bool storageOpen_;
     bool started_;
     bool failed_;
@@ -238,6 +246,7 @@ private:
     bool ledLit_;
     char line_[LMCP::Provisioner::MAX_LINE];
     std::size_t lineLength_;
+    bool lineTooLong_;
     LMCP_DataHandler onData_;
     LMCP_DeliveryHandler onDelivery_;
     LMCP_PongHandler onPong_;
@@ -253,6 +262,8 @@ private:
     static constexpr std::uint32_t MESSAGE_WAIT_MS = 20;  // ms without room before a line is dropped
     static constexpr std::uint32_t REPLY_WAIT_MS = 200;
     void say(bool reply, const char* format, ...) __attribute__((format(printf, 3, 4)));
+    void writeLine(const char* text, std::size_t length, std::uint32_t patience);
+    static void appLineThunk(void* context, const char* line, std::size_t length);
     void report(const char* text, std::uint16_t peer = 0);
     void startListening();
     void handleRadio();
