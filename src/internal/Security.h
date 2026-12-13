@@ -178,6 +178,9 @@ public:
     bool activate(SessionKeys& candidate, bool isInitiator);
     void clear();
     bool isActive() const;
+    // The active keys, for debugging tools such as a packet-capture key log.
+    // Anyone holding them can read and forge this session's packets.
+    const SessionKeys& keys() const { return keys_; }
     // Check the source and destination against the identities that made these keys.
     bool matchesPeer(std::uint16_t networkId, std::uint16_t ownId, std::uint16_t peerId) const;
     // The node supplies the expiry time and calls expireIfDue(). See architecture.md §4.3.1.

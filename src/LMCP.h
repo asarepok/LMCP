@@ -17,6 +17,10 @@ struct ReceiveOutcome {
     std::uint8_t outgoingCount;
     bool deliverData;
     std::size_t dataSize;
+    // Set with deliverData: the sender, and whether the data starts with an
+    // application messaging header (Flags bit 1). See §5.6.1 and §8.
+    std::uint16_t dataSource;
+    bool messaging;
     bool hopAcknowledged;
     bool sessionEstablished;
     bool deliveryAcknowledged;
@@ -83,8 +87,10 @@ public:
     void cancelAuthentication();
 
     // DATA uses hop ACKs; DATAI does not. Both may request a delivery ACK. See §5.6 and §7.1.
+    // messaging sets Flags bit 1: data starts with an application messaging header (§8).
     bool sendData(std::uint16_t destinationId, const std::uint8_t* data, std::size_t size,
-                  bool hopAcks, bool deliveryAck, std::uint32_t now, OutgoingPacket& output);
+                  bool hopAcks, bool deliveryAck, std::uint32_t now, OutgoingPacket& output,
+                  bool messaging = false);
     bool sendPing(std::uint16_t destinationId, std::uint32_t now, OutgoingPacket& output);
     // Call when the application's wait ends. Delivery is then unknown, not failed. See §7.1.
     bool abandonDeliveryWait();

@@ -9,12 +9,14 @@ Run the commands in this file from the LMCP project directory.
 - `identity_test.cpp` tests identity records and the identity directory.
 - `security_test.cpp` tests key exchange, signatures, encryption, and counters.
 - `crypto_test.cpp` tests HKDF-SHA256 and AES-128-CCM against RFC 5869 vectors and the full Mbed TLS build. It runs twice: `crypto_test` uses the Mbed TLS 2/3 functions used by Arduino-ESP32 2.x and 3.x, and `crypto_test_psa` uses the PSA Crypto API used by Arduino-ESP32 4.x. `security_test`, `authentication_integration_test` and `node_exchange_integration_test` also have `_psa` versions.
+- `messaging_test.cpp` tests the application messaging header, topic values, and subscription terms (architecture.md §8).
+- `integration/messaging_test.cpp` runs requests, responses, and subscriptions between two authenticated `Node` instances. It checks timeouts, lost updates, lease renewal and expiry, unsubscribing, full tables, and a restarted subscriber.
 - `integration/authentication_test.cpp` tests the full peer-authentication exchange and session retry flow.
 - `integration/node_exchange_test.cpp` sends real LMCP packets between two `Node` instances. It checks authentication, encrypted data, acknowledgements, health checks, role updates, packet limits, sessions with several peers, and saving identity updates for restart.
 - `integration/static_routes_test.cpp` checks signed `SRC` packets, route installation, retries, failed links, role changes, saved counters, and the 255-byte limit.
 - `integration/ns3/` contains the simulated radio network used by the integration test.
 - `integration/fixtures/` creates packet and authentication demonstration data using the LMCP library.
-- `integration/ns3/live_routing/` runs three live LMCP node instances over simulated radios. Its secure mode also authenticates A and C and sends encrypted data through B.
+- `integration/ns3/live_routing/` runs three live LMCP node instances over simulated radios. Its secure mode also authenticates A and C and sends encrypted data through B. Its messaging mode runs application messaging between A and C.
 - `integration/wireshark/` contains the capture source, Lua plugin, and plugin test.
 - `integration/run_scenario.py` runs one named packet scenario through the simulated radios.
 - `integration/test_integration.py` runs scenarios through one live capture and checks the complete path.
@@ -121,6 +123,23 @@ python3 tests/integration/run_scenario.py static
 
 A is an administrator-enabled node in this scenario. It broadcasts one signed `SRC` listing A → B → C. That packet installs routes to both ends of the path, including C's route back to A. The terminal prints each route installed by the real `Node` instances. Wireshark shows the `SRC` path in the Info column. After installation, A and C authenticate, A sends a protected `PING`, and C sends a protected `PONG` back through B. The scenario prints `PASS` only if A receives the matching `PONG` and both directions used the static routes. No `RREQ` is sent.
 
+## Application messaging in Wireshark
+
+Keep the same capture open and run:
+
+```sh
+cmake --build build --target lmcp
+python3 tests/integration/run_scenario.py messaging
+```
+
+A and C authenticate through B, then use application messaging (architecture.md §8). C offers two topics: `battery`, which answers a request, and `telemetry`, which publishes updates. A requests the battery reading, subscribes to telemetry every 3 s with an 8 s lease, receives five updates, and unsubscribes. The terminal prints each message A receives and a summary. The scenario prints `PASS` only if A gets the battery reading, all five updates arrive without a gap in their sequence numbers, A renews the subscription at least once, C sends some updates as `DATAI`, and no updates arrive after unsubscribing.
+
+The messages travel encrypted. When a session starts, the simulation writes its keys to a frame on the **Session keys (simulation only)** interface, much like a TLS key log. The dissector uses these keys to decrypt `DATA` and `DATAI` on the radio frames themselves, so a relay's forward also shows the message. Its Info column shows the message, for example `SUBSCRIBE telemetry token 1 every 3000 ms, lease 8000 ms`. Decrypted radio frames match the display filter `lmcp.decrypted`. A capture that starts after the session began has no key frame, so its radio frames stay encrypted.
+
+After each delivery, the simulation also adds a frame on the **Decrypted at receiver (simulation only)** interface. This frame holds the plaintext that the receiver decrypted. Neither kind of simulation frame is ever sent over the air. To list only the messages, use the display filter `lmcp.msg.kind`. To see topic names instead of numbers for your own topics, set **Preferences → Protocols → LMCP → Topic names**.
+
+To avoid collisions, the simulated radios check the channel before transmitting and wait if they are receiving or transmitting (architecture.md §3.5).
+
 ## Check the Wireshark tools
 
 With the packet generator built, run:
@@ -130,4 +149,4 @@ python3 tests/integration/wireshark/test_dissector.py
 python3 tests/integration/test_integration.py
 ```
 
-The first command checks the Lua plugin with sample packets. The second starts a temporary capture and runs the packet demonstrations plus live routing, secure, and static scenarios through it. Both require TShark and accept `--tshark /path/to/tshark` if it is installed elsewhere. The live test uses a local socket and writes four capture files under `.deps/ns-3`.
+The first command checks the Lua plugin with sample packets. The second starts a temporary capture and runs the packet demonstrations plus live routing, secure, static, and messaging scenarios through it, checking each part of the capture separately. Both require TShark and accept `--tshark /path/to/tshark` if it is installed elsewhere. The live test uses a local socket and writes capture files under `.deps/ns-3`.

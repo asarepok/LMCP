@@ -1,4 +1,5 @@
 #include "LMCP.h"
+#include "Messaging.h"
 #include "internal/monocypher/monocypher-ed25519.h"
 #include "ns3/core-module.h"
 #include "ns3/lorawan-module.h"
@@ -34,6 +35,21 @@ bool aReceivedReply = false;
 bool cHeardA = false;
 bool secureMode = false;
 bool staticMode = false;
+bool messagingMode = false;
+// Application messaging scenario (architecture.md §8): C offers "battery" and
+// "telemetry"; A requests one and subscribes to the other.
+std::array<lmcp::Messenger*, 3> messengers{};
+std::array<uint64_t, 3> busyUntil{};
+std::array<unsigned, 3> endpointIndex{{0, 1, 2}};
+bool aGotBattery = false;
+unsigned aUpdates = 0;
+unsigned aUpdatesAfterUnsubscribe = 0;
+std::uint32_t aLost = 0;
+bool aUnsubscribed = false;
+bool aGotUnsubscribeAnswer = false;
+unsigned cSubscribes = 0;
+unsigned cDataiSent = 0;
+std::uint8_t altitude = 40;
 bool aAuthenticated = false;
 bool cAuthenticated = false;
 bool cReceivedData = false;
@@ -92,9 +108,51 @@ bool saveSequence(void* context, std::uint32_t value) {
     return true;
 }
 
+constexpr unsigned SESSION_KEY_INTERFACE = 5;
+void emitBytes(unsigned interfaceId, const std::vector<uint8_t>& bytes, int source, int destination);
+
 void emit(unsigned interfaceId, Ptr<const Packet> packet, int source, int destination) {
     std::vector<uint8_t> bytes(packet->GetSize());
     packet->CopyData(bytes.data(), bytes.size());
+    emitBytes(interfaceId, bytes, source, destination);
+}
+
+// Session keys already written to the capture, by session value.
+std::vector<std::array<uint8_t, lmcp::SESSION_VALUE_SIZE>> loggedSessions;
+
+// Writes each newly active session's keys to the capture before the next frame,
+// so the dissector can decrypt DATA on the radio frames, like a TLS key log.
+// Layout: Network ID, initiator ID, responder ID, session value, then the
+// initiator-to-responder and responder-to-initiator keys.
+void logSessionKeys() {
+    for (auto* node : nodes) {
+        if (node == nullptr) continue;
+        for (std::uint16_t peer = 1; peer <= nodes.size(); ++peer) {
+            const lmcp::Session* session = node->sessionWith(peer);
+            if (session == nullptr || !session->isActive()) continue;
+            const lmcp::SessionKeys& keys = session->keys();
+            std::array<uint8_t, lmcp::SESSION_VALUE_SIZE> value{};
+            std::copy(std::begin(keys.sessionValue()), std::end(keys.sessionValue()), value.begin());
+            if (std::find(loggedSessions.begin(), loggedSessions.end(), value) != loggedSessions.end())
+                continue;
+            loggedSessions.push_back(value);
+            std::vector<uint8_t> record;
+            for (std::uint16_t id : {keys.networkId(), keys.initiatorId(), keys.responderId()}) {
+                record.push_back(static_cast<uint8_t>(id >> 8));
+                record.push_back(static_cast<uint8_t>(id));
+            }
+            record.insert(record.end(), value.begin(), value.end());
+            record.insert(record.end(), std::begin(keys.initiatorToResponderKey()),
+                          std::end(keys.initiatorToResponderKey()));
+            record.insert(record.end(), std::begin(keys.responderToInitiatorKey()),
+                          std::end(keys.responderToInitiatorKey()));
+            emitBytes(SESSION_KEY_INTERFACE, record, keys.initiatorId() - 1, keys.responderId() - 1);
+        }
+    }
+}
+
+void emitBytes(unsigned interfaceId, const std::vector<uint8_t>& bytes, int source, int destination) {
+    if (interfaceId != SESSION_KEY_INTERFACE) logSessionKeys();
     std::ostringstream line;
     line << "LMCP_CAPTURE " << interfaceId << ' ' << Simulator::Now().GetNanoSeconds()
          << ' ' << source << ' ' << destination << ' ';
@@ -104,11 +162,23 @@ void emit(unsigned interfaceId, Ptr<const Packet> packet, int source, int destin
 }
 
 void receive(unsigned node) {
+    // A radio that is already listening, receiving or transmitting keeps its state;
+    // only an idle radio is switched to receive.
+    const auto state = radios[node]->GetState();
+    if (state != EndDeviceLoraPhy::State::SLEEP && state != EndDeviceLoraPhy::State::STANDBY) return;
     radios[node]->ReceiveSingle(frequency, IQPolarity::UP, spreadingFactor, bandwidth, 20,
                                 EndDeviceLoraPhy::RxTimeoutCallback());
 }
 
 void transmit(unsigned source, std::vector<uint8_t> bytes) {
+    // Check the channel first (architecture.md §3.5): a radio that is receiving
+    // or transmitting waits and tries again. Each node waits a different time so
+    // two waiting nodes do not try again together.
+    const auto state = radios[source]->GetState();
+    if (state == EndDeviceLoraPhy::State::RX_ACTIVE || state == EndDeviceLoraPhy::State::TX) {
+        Simulator::Schedule(MilliSeconds(150 + 70 * source), &transmit, source, bytes);
+        return;
+    }
     for (unsigned node = 0; node < radios.size(); ++node)
         if (node != source) receive(node);
     auto packet = Create<Packet>(bytes.data(), bytes.size());
@@ -163,6 +233,97 @@ void sendApplicationData() {
     transmit(0, {packet.bytes, packet.bytes + packet.size});
 }
 
+const char* topicName(std::uint16_t topic) {
+    if (topic == lmcp::topicId("battery")) return "battery";
+    if (topic == lmcp::topicId("telemetry")) return "telemetry";
+    return "unknown";
+}
+
+std::uint32_t nowMs() { return static_cast<std::uint32_t>(Simulator::Now().GetMilliSeconds()); }
+
+// Messages leave at least 400 ms apart, after the HACK a receive may cause.
+bool messengerTransmit(void* context, const lmcp::OutgoingPacket& packet) {
+    const unsigned node = *static_cast<unsigned*>(context);
+    const uint64_t now = Simulator::Now().GetMilliSeconds();
+    const uint64_t at = std::max(now + 400, busyUntil[node]);
+    busyUntil[node] = at + 400;
+    std::vector<uint8_t> bytes(packet.bytes, packet.bytes + packet.size);
+    Simulator::Schedule(MilliSeconds(at - now), &transmit, node, bytes);
+    return true;
+}
+
+lmcp::ResponseStatus answerBattery(void*, std::uint16_t, const std::uint8_t*, std::size_t,
+                                   std::uint8_t* reply, std::size_t capacity, std::size_t& size) {
+    if (capacity < 2) return lmcp::ResponseStatus::Refused;
+    reply[0] = 0x0f;  // 4000 mV
+    reply[1] = 0xa0;
+    size = 2;
+    return lmcp::ResponseStatus::Ok;
+}
+
+bool publishTelemetry(void*, std::uint16_t, std::uint8_t* update, std::size_t capacity,
+                      std::size_t& size) {
+    if (capacity < 3) return false;
+    update[0] = 0xa1;      // a made-up telemetry record: type, altitude, battery %
+    update[1] = altitude++;
+    update[2] = 87;
+    size = 3;
+    return true;
+}
+
+void unsubscribeTelemetry() {
+    aUnsubscribed = true;
+    if (!messengers[0]->unsubscribe(3, "telemetry", nowMs())) sendFailed = true;
+}
+
+void subscribeTelemetry() {
+    if (!messengers[0]->subscribe(3, "telemetry", 3000, 8000, nowMs())) sendFailed = true;
+}
+
+void messageEvent(void*, const lmcp::MessageEvent& event) {
+    std::cout << "MESSAGE A <- C: ";
+    switch (event.type) {
+    case lmcp::MessageEventType::Response:
+        std::cout << "response " << topicName(event.topic) << " status " << unsigned(event.status);
+        if (event.topic == lmcp::topicId("battery") && event.status == lmcp::ResponseStatus::Ok &&
+            event.size == 2) {
+            const unsigned millivolts = (event.content[0] << 8) | event.content[1];
+            std::cout << ", battery " << millivolts << " mV";
+            aGotBattery = millivolts == 4000;
+            Simulator::Schedule(Seconds(1), &subscribeTelemetry);
+        }
+        break;
+    case lmcp::MessageEventType::SubscriptionStarted:
+        std::cout << "subscribed to " << topicName(event.topic) << ", every " << event.interval
+                  << " ms, lease " << event.lease << " ms";
+        break;
+    case lmcp::MessageEventType::Update:
+        std::cout << "update " << topicName(event.topic) << " #" << unsigned(event.sequence)
+                  << " altitude " << unsigned(event.content[1]) << " m, lost " << event.lost;
+        if (aUnsubscribed) ++aUpdatesAfterUnsubscribe;
+        else if (++aUpdates == 5) Simulator::Schedule(MilliSeconds(500), &unsubscribeTelemetry);
+        aLost = event.lost;
+        break;
+    default:
+        std::cout << "event " << unsigned(event.type) << " for " << topicName(event.topic);
+        sendFailed = true;
+        break;
+    }
+    std::cout << '\n';
+}
+
+void pollMessengers() {
+    const std::uint32_t now = nowMs();
+    for (auto* messenger : messengers)
+        if (messenger != nullptr) messenger->poll(now);
+    Simulator::Schedule(MilliSeconds(100), &pollMessengers);
+}
+
+void startMessaging() {
+    pollMessengers();
+    if (!messengers[0]->request(3, "battery", nullptr, 0, nowMs())) sendFailed = true;
+}
+
 void sendHealthCheck() {
     lmcp::OutgoingPacket packet{};
     const auto now = static_cast<std::uint32_t>(Simulator::Now().GetMilliSeconds());
@@ -174,6 +335,13 @@ void sendHealthCheck() {
 }
 
 void onTransmit(unsigned source, Ptr<const Packet> packet, uint32_t) {
+    std::uint8_t type = 0;
+    if (packet->GetSize() > 1) {
+        std::uint8_t first[2];
+        packet->CopyData(first, 2);
+        type = first[1];
+    }
+    if (source == 2 && type == static_cast<std::uint8_t>(lmcp::MessageType::DATAI)) ++cDataiSent;
     transmitters[packet->GetUid()] = source;
     emit(source == 0 ? 0 : 2, packet, static_cast<int>(source), -1);
 }
@@ -190,6 +358,21 @@ void onReceive(unsigned destination, Ptr<const Packet> packet) {
     const std::uint32_t now = static_cast<std::uint32_t>(Simulator::Now().GetMilliSeconds());
     const auto result = nodes[destination]->receive(bytes.data(), bytes.size(), now, false,
                                                      outputs, plaintext, sizeof(plaintext));
+    if (result.deliverData) {
+        // The plaintext the receiver decrypted, for viewing only. It is never sent.
+        std::vector<uint8_t> decrypted(bytes.begin(), bytes.begin() + lmcp::HEADER_SIZE);
+        decrypted.insert(decrypted.end(), plaintext, plaintext + 1 + result.dataSize);
+        emitBytes(4, decrypted, static_cast<int>(result.dataSource) - 1, static_cast<int>(destination));
+    }
+    if (result.deliverData && result.messaging && messengers[destination] != nullptr) {
+        if (destination == 2 && result.dataSize >= 1 &&
+            plaintext[1] == static_cast<std::uint8_t>(lmcp::MessageKind::Subscribe)) ++cSubscribes;
+        if (destination == 0 && result.dataSize >= 1 && aUnsubscribed &&
+            plaintext[1] == static_cast<std::uint8_t>(lmcp::MessageKind::Response) &&
+            result.dataSize >= 3 && ((plaintext[2] << 8) | plaintext[3]) == lmcp::topicId("telemetry"))
+            aGotUnsubscribeAnswer = true;
+        messengers[destination]->receive(result.dataSource, plaintext + 1, result.dataSize, now);
+    }
     lmcp::PacketHeader header{};
     if (lmcp::readHeader(bytes.data(), bytes.size(), header) &&
         result.check == lmcp::ProcessResult::Accepted) {
@@ -219,6 +402,7 @@ void onReceive(unsigned destination, Ptr<const Packet> packet) {
         if (destination == 0 && result.sessionEstablished && !aAuthenticated) {
             aAuthenticated = true;
             if (staticMode) Simulator::Schedule(Seconds(1), &sendHealthCheck);
+            else if (messagingMode) Simulator::Schedule(Seconds(1), &startMessaging);
             else Simulator::Schedule(Seconds(1), &sendApplicationData);
         }
         if (destination == 2 && result.deliverData && result.dataSize == 3 &&
@@ -249,7 +433,9 @@ int main(int argc, char** argv) {
     CommandLine command(__FILE__);
     command.AddValue("secure", "Run authentication and encrypted DATA after route discovery", secureMode);
     command.AddValue("static", "Install static routes and send PING/PONG through the relay", staticMode);
+    command.AddValue("messaging", "Authenticate, then request and subscribe with application messaging", messagingMode);
     command.Parse(argc, argv);
+    if (messagingMode) secureMode = true;
     lmcp::RouteEntry aRoutes[3]{}, bRoutes[3]{}, cRoutes[3]{};
     lmcp::DuplicateRecord aSeen[12]{}, bSeen[12]{}, cSeen[12]{};
     std::uint32_t aStored = 0, bStored = 0, cStored = 4;
@@ -299,6 +485,23 @@ int main(int argc, char** argv) {
     if (!a.start(0, 0) || !b.start(0, 0) || !c.start(0, 0)) return 1;
     nodes = {&a, &b, &c};
 
+    lmcp::MessengerSettings settings = lmcp::defaultMessengerSettings();
+    settings.responseWait = 5000;
+    settings.publishDataEvery = 3;
+    lmcp::OfferedTopic aTopics[1]{}, cTopics[2]{};
+    lmcp::OutstandingRequest aRequests[2]{}, cRequests[1]{};
+    lmcp::PublisherSubscription aPublished[1]{}, cPublished[2]{};
+    lmcp::SubscriberSubscription aSubscribed[2]{}, cSubscribed[1]{};
+    lmcp::Messenger aMessenger(a, messengerTransmit, &endpointIndex[0], messageEvent, nullptr,
+                               aTopics, 1, aRequests, 2, aPublished, 1, aSubscribed, 2, settings);
+    lmcp::Messenger cMessenger(c, messengerTransmit, &endpointIndex[2], nullptr, nullptr,
+                               cTopics, 2, cRequests, 1, cPublished, 2, cSubscribed, 1, settings);
+    if (messagingMode) {
+        if (!cMessenger.offer("battery", answerBattery, nullptr, nullptr) ||
+            !cMessenger.offer("telemetry", nullptr, publishTelemetry, nullptr)) return 1;
+        messengers = {&aMessenger, nullptr, &cMessenger};
+    }
+
     auto loss = CreateObject<RangePropagationLossModel>();
     loss->SetAttribute("MaxRange", DoubleValue(150));
     auto delay = CreateObject<ConstantSpeedPropagationDelayModel>();
@@ -331,7 +534,7 @@ int main(int argc, char** argv) {
         Simulator::Schedule(Seconds(1), &transmit, 0u, first);
         if (secureMode) Simulator::Schedule(Seconds(8), &beginAuthentication);
     }
-    Simulator::Stop(Seconds(secureMode || staticMode ? 30 : 8));
+    Simulator::Stop(Seconds(messagingMode ? 50 : secureMode || staticMode ? 30 : 8));
     Simulator::Run();
     Simulator::Destroy();
 
@@ -352,6 +555,21 @@ int main(int argc, char** argv) {
         cToA != nullptr && cToA->nextHopId == 2 && cToA->hopCount == 2 &&
         aSaved.ownCounter == 1 && aAuthenticated && cAuthenticated &&
         cReceivedPing && aGotPong && bForwardedPing && bForwardedPong && !sendFailed;
+    // Renewed at least once, some updates as DATAI, none lost, and nothing after unsubscribing.
+    const bool messagingPassed = routed && aAuthenticated && cAuthenticated && aGotBattery &&
+        aUpdates == 5 && aLost == 0 && cSubscribes >= 2 && cDataiSent >= 1 &&
+        aGotUnsubscribeAnswer && aUpdatesAfterUnsubscribe == 0 && !sendFailed;
+    if (messagingMode) {
+        std::cout << "SUMMARY: battery " << (aGotBattery ? "ok" : "missing") << ", updates " << aUpdates
+                  << ", lost " << aLost << ", SUBSCRIBE at C " << cSubscribes
+                  << ", DATAI from C " << cDataiSent << ", unsubscribe answered "
+                  << (aGotUnsubscribeAnswer ? "yes" : "no") << ", updates after unsubscribe "
+                  << aUpdatesAfterUnsubscribe << '\n';
+        std::cout << (messagingPassed ? "PASS: request, subscription, renewal and unsubscribe crossed A -> B -> C\n"
+                                      : "FAIL: application messaging did not complete\n");
+        messengers = {};
+        return messagingPassed ? 0 : 1;
+    }
     const bool passed = staticMode ? staticPassed : routed && (!secureMode ||
         (aAuthenticated && cAuthenticated && relayForwardedData && cReceivedData &&
          aGotDeliveryAck && !sendFailed));

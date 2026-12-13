@@ -13,7 +13,10 @@ import time
 
 INTERFACE = "lmcp-ns3"
 LINK_TYPE = 147  # USER0: raw simulated radio payload, not Ethernet or IP.
-NAMES = ("Radio transmit 1", "Radio receive 1", "Radio transmit 2", "Radio receive 2")
+NAMES = ("Radio transmit 1", "Radio receive 1", "Radio transmit 2", "Radio receive 2",
+         "Decrypted at receiver (simulation only)", "Session keys (simulation only)")
+DECRYPTED = 4
+SESSION_KEYS = 5
 SOCKET_PATH = os.environ.get("LMCP_CAPTURE_SOCKET", f"/tmp/lmcp-ns3-{os.getuid()}.sock")
 
 
@@ -51,7 +54,8 @@ def write_packet(stream, interface, nanoseconds, source, destination, payload):
     data = payload + b"\0" * (-len(payload) % 4)
     header = struct.pack("<IIIII", interface, microseconds >> 32,
                          microseconds & 0xFFFFFFFF, len(payload), len(payload))
-    event = "transmit" if interface in (0, 2) else "receive"
+    event = ("decrypted" if interface == DECRYPTED else "keys" if interface == SESSION_KEYS
+             else "transmit" if interface in (0, 2) else "receive")
     comment = (f"LMCP-SIM|{node_name(source)}|{node_name(destination)}|{event}").encode("utf-8")
     stream.write(block(6, header + data + option(1, comment) + option(0, b"")))
     stream.flush()

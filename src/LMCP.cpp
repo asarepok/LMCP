@@ -169,7 +169,8 @@ void Node::cancelAuthentication() {
 }
 
 bool Node::sendData(std::uint16_t destinationId, const std::uint8_t* data, std::size_t size,
-                    bool hopAcks, bool deliveryAck, std::uint32_t now, OutgoingPacket& output) {
+                    bool hopAcks, bool deliveryAck, std::uint32_t now, OutgoingPacket& output,
+                    bool messaging) {
     output.size = 0;
     if (destinationId == 0xffff || destinationId == nodeId_) {
         lastSendError_ = SendError::NoRoute;
@@ -181,7 +182,7 @@ bool Node::sendData(std::uint16_t destinationId, const std::uint8_t* data, std::
     }
     if (deliveryAck && awaitingDelivery_) { lastSendError_ = SendError::Busy; return false; }
     std::uint8_t body[1 + MAX_APPLICATION_DATA_SIZE]{};
-    if (!writeData({deliveryAck, data, size}, body, size + 1)) return false;
+    if (!writeData({deliveryAck, data, size, messaging}, body, size + 1)) return false;
     if (!makeProtected(hopAcks ? MessageType::DATA : MessageType::DATAI,
                        destinationId, body, size + 1, now, output)) return false;
     if (deliveryAck) {
@@ -388,7 +389,8 @@ ReceiveOutcome Node::receive(const std::uint8_t* packet, std::size_t packetSize,
                              OutgoingPacket (&output)[2],
                              std::uint8_t* plaintext, std::size_t plaintextCapacity) {
     output[0].size = output[1].size = 0;
-    ReceiveOutcome outcome{ProcessResult::InvalidPacket, 0, false, 0, false};
+    ReceiveOutcome outcome{};
+    outcome.check = ProcessResult::InvalidPacket;
     expireSessions(now);
     PacketHeader header{};
     if (identities_ != nullptr && rootPublicKey_ != nullptr &&
@@ -654,6 +656,10 @@ ReceiveOutcome Node::receive(const std::uint8_t* packet, std::size_t packetSize,
     if (local && (type == MessageType::DATA || type == MessageType::DATAI)) {
         outcome.deliverData = actions.process;
         outcome.dataSize = actions.process && bodySize != 0 ? bodySize - 1 : 0;
+        if (actions.process) {
+            outcome.dataSource = header.sourceId;
+            outcome.messaging = (plaintext[0] & 2) != 0;
+        }
         if (actions.sendHack && makeHopAck(header, nodeId_, networkId_, ids_, now,
             output[0].bytes, sizeof(output[0].bytes), output[0].size)) outcome.outgoingCount = 1;
         if (actions.sendAck && peerSession != nullptr) {

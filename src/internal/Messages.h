@@ -90,6 +90,8 @@ struct Data {
     bool acknowledgementRequested;
     const std::uint8_t* data;
     std::size_t size;
+    // Flags bit 1: the data starts with an application messaging header. See §8.1.
+    bool messaging;
 };
 
 // These functions handle bodies only. They do not check the header or signatures.
@@ -114,7 +116,7 @@ bool writePong(const Pong& message, std::uint8_t* buffer, std::size_t size);
 bool readPong(const std::uint8_t* buffer, std::size_t size, Pong& message);
 
 // DATA bodies include one flags byte. A null data pointer is allowed for an empty payload.
-// readData requires the exact body size and rejects reserved flag bits.
+// readData requires the exact body size and rejects reserved flag bits 2-7.
 bool writeData(const Data& message, std::uint8_t* buffer, std::size_t size);
 bool readData(const std::uint8_t* buffer, std::size_t size, Data& message);
 

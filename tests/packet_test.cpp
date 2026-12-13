@@ -379,6 +379,15 @@ void test_data_bodies() {
     TEST_ASSERT_EQUAL_HEX8(0, bytes[0]);
     TEST_ASSERT_TRUE(lmcp::readData(bytes.data(), 4, decoded));
     TEST_ASSERT_FALSE(decoded.acknowledgementRequested);
+    // Flags bit 1 marks an application messaging header. See §5.6.1 and §8.1.
+    lmcp::Data messaging{true, payload, sizeof(payload), true};
+    TEST_ASSERT_TRUE(lmcp::writeData(messaging, bytes.data(), 4));
+    TEST_ASSERT_EQUAL_HEX8(3, bytes[0]);
+    TEST_ASSERT_TRUE(lmcp::readData(bytes.data(), 4, decoded));
+    TEST_ASSERT_TRUE(decoded.messaging);
+    TEST_ASSERT_TRUE(decoded.acknowledgementRequested);
+    bytes[0] = 4;
+    TEST_ASSERT_FALSE(lmcp::readData(bytes.data(), 4, decoded));
     lmcp::Data empty{false, nullptr, 0};
     TEST_ASSERT_TRUE(lmcp::writeData(empty, bytes.data(), 1));
     TEST_ASSERT_TRUE(lmcp::readData(bytes.data(), 1, decoded));

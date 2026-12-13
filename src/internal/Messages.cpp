@@ -164,14 +164,16 @@ bool writeData(const Data& message, std::uint8_t* buffer, std::size_t size) {
     if (buffer == nullptr || message.size > MAX_APPLICATION_DATA_SIZE ||
         size < message.size + 1 || (message.size != 0 && message.data == nullptr)) return false;
     if (message.size != 0) std::memmove(buffer + 1, message.data, message.size);
-    buffer[0] = message.acknowledgementRequested ? 1 : 0;
+    buffer[0] = static_cast<std::uint8_t>((message.acknowledgementRequested ? 1 : 0) |
+                                          (message.messaging ? 2 : 0));
     return true;
 }
 
 bool readData(const std::uint8_t* buffer, std::size_t size, Data& message) {
     if (buffer == nullptr || size == 0 || size > MAX_APPLICATION_DATA_SIZE + 1 ||
-        (buffer[0] & 0xfe) != 0) return false;
+        (buffer[0] & 0xfc) != 0) return false;
     message.acknowledgementRequested = (buffer[0] & 1) != 0;
+    message.messaging = (buffer[0] & 2) != 0;
     message.data = buffer + 1;
     message.size = size - 1;
     return true;

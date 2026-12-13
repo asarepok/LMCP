@@ -178,7 +178,7 @@ void test_invalid_authenticated_flags_leave_replay_window_unchanged() {
     auto headerBytes = makeData(1, 30, 3);
     std::uint8_t packet[64]{};
     std::memcpy(packet, headerBytes.data(), lmcp::HEADER_SIZE);
-    const std::uint8_t invalidBody[] = {2};
+    const std::uint8_t invalidBody[] = {4};  // reserved Flags bit 2
     std::size_t packetSize = 0, plainSize = 0;
     std::uint32_t counter = 99;
     std::uint8_t plain[4]{};
