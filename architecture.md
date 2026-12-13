@@ -17,6 +17,7 @@
   - [3.2 Byte Order and Field Order](#32-byte-order-and-field-order)
   - [3.3 Packet Size](#33-packet-size)
   - [3.4 Checking Received Packets](#34-checking-received-packets)
+  - [3.5 Transmission Timing](#35-transmission-timing)
 - [4. Security](#4-security)
   - [4.1 Root Authority and Node Identity](#41-root-authority-and-node-identity)
     - [4.1.1 Identity Record](#411-identity-record)
@@ -78,7 +79,7 @@ It delivers a message payload to the application running on a node. The applicat
 2. **Resource awareness:** The protocol MUST respect the memory, processing, packet-size, and airtime limits of constrained embedded hardware and LoRa radios.
 3. **Security:** Nodes MUST be identifiable, and confidential node-to-node payloads MUST be unreadable by relays and other non-endpoint nodes.
 4. **Resilience:** Routing, forwarding, and node-to-node application traffic MUST operate independently of administrator availability.
-5. **Extensibility:** Route-table capacity and maximum hop count are implementation-configurable.
+5. **Extensibility:** Route-table capacity, the number of peers a node can hold sessions with at the same time, and maximum hop count are implementation-configurable.
 
 ## 2. Network Architecture
 
@@ -177,6 +178,16 @@ When a node receives a packet, it checks it in this order:
 
 A node discards an invalid packet without sending an error over LoRa. The implementation must provide an option to record or display the error locally.
 
+### 3.5 Transmission Timing
+
+LMCP nodes share one radio channel and a LoRa radio cannot receive while it transmits. Nodes that hear the same broadcast would otherwise forward it at the same moment and collide.
+
+- Before forwarding a broadcast, a node SHOULD wait a random delay. The deployment chooses the delay range; it should be long enough to cover at least one transmission of the largest packet at the radio settings in use.
+- Before transmitting, a node SHOULD check that the channel is not in use, for example with the radio's channel activity detection, and wait a random delay before trying again if it is.
+- A node MUST respect the transmission time limits that apply to its frequency band and region.
+
+These delays are not part of the packet format. Retry timeouts for `HACK`, `ACK`, and authentication must allow for them.
+
 ## 4. Security
 
 ### 4.1 Root Authority and Node Identity
@@ -226,7 +237,13 @@ To check an identity record, a node uses the stored root public key to check the
 
 #### 4.1.2 Role Updates
 
-When a node's [roles](#22-roles) change, the root signs an updated identity record. The updated record is broadcast to the network. Each receiving node checks the root's signature and that the record's Network ID matches its network. It remembers the newest valid record version it has received for the affected node and rejects records with older versions. It applies a newer record immediately when checking that node's roles, including during an active session.
+When a node's [roles](#22-roles) change, the root signs an updated identity record. The updated record is broadcast to the network. Each receiving node checks the root's signature and that the record's Network ID matches its network. It remembers the newest valid record version and roles it has received for the affected node and rejects records with older versions. It applies a newer record immediately when checking that node's roles, including during an active session.
+
+A node MUST retain the newest record version and roles it knows for each node across restarts. Otherwise a restarted node would again accept an older record whose roles have since been removed.
+
+If the updated record is the node's own, the node replaces its stored identity record with it and MUST retain the new record across restarts. It uses the new roles immediately and presents the new record when it next authenticates. Peers that have received the update reject the older record, so a node that restarted with its older record could not authenticate with them.
+
+If storing a newer record or version fails, the node still applies it immediately and reports the storage failure locally.
 
 **Security limitation:** A node that misses an update may continue to accept the previous roles. If a removed administrator role is used by an attacker, a node that missed the update may accept unauthorized management commands. LMCP accepts this risk for now; the broadcast does not guarantee that every node receives the update.
 
@@ -272,9 +289,9 @@ Both nodes use HKDF with SHA-256 and the same inputs:
 
 HKDF produces 40 bytes for the session. The first 16 bytes are the AES key for messages from the node that started communication to the other node. The next 16 bytes are the AES key for messages in the opposite direction. The final 8 bytes are the session value.
 
-Each node keeps only the current session. When the session ends, it deletes the temporary private key and the AES session keys.
+A node keeps at most one current session with each peer. It may hold sessions with several peers at the same time, up to its implementation-configured limit. For example, a node connected to a ground station may hold sessions with a drone and with each relay that reports to it. A node that cannot store a session with a new peer does not complete authentication with that peer and reports the failure locally. When a session ends, the node deletes that session's temporary private key and AES session keys. Ending a session does not affect the node's sessions with other peers.
 
-A node may start or receive a new authentication attempt while its current session is active. It keeps the current session until the new authentication succeeds or the current session expires. If the new attempt fails, the current session remains active until it expires.
+A node may start or receive a new authentication attempt with a peer while its current session with that peer is active. It keeps the current session until the new authentication succeeds or the current session expires. If the new attempt succeeds, the new session replaces the current session with that peer. If the new attempt fails, the current session remains active until it expires.
 
 The node that receives `AUTHO` verifies its signature, activates the new session, and sends an [ACK](#531-ack) protected with the new session. The node that started authentication uses the new session to check the `ACK` and activates the session only after the check succeeds. Until then, it retains its existing session if one is active.
 
@@ -539,6 +556,8 @@ A `PONG` is 33 bytes: the 15-byte common header, the 2-byte body, the 4-byte enc
 In Flags, bit 0 is set to `1` when the sending application requests a delivery acknowledgement. Bits 1–7 are reserved and MUST be set to `0`. See [Delivery Acknowledgement](#71-delivery-acknowledgement).
 
 `DATA` and `DATAI` MUST be sent by unicast. A node MUST discard a broadcast `DATA` or `DATAI` packet. The message type tells forwarding nodes whether to send hop acknowledgements: `DATA` uses `HACK`, while `DATAI` does not.
+
+`DATAI` uses less airtime, but a sender that uses only `DATAI` cannot detect a [next-hop failure](#64-next-hop-failure). An application that streams updates with `DATAI` should periodically send `DATA`, or use `PING`, so that broken routes are detected and repaired.
 
 `DATA` and `DATAI` MUST use the session between the sender and destination to encrypt and protect the message body, as described in [Encrypting Packets](#432-encrypting-packets).
 

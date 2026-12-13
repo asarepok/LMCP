@@ -33,9 +33,17 @@ enum class SendError : std::uint8_t {
 // The caller loads the retained value before constructing Node. See §6.3.
 using SaveSequence = bool (*)(void* context, std::uint32_t value);
 
-// One node's packet and routing state. Route and duplicate arrays belong to
-// the caller. The radio adapter sends packets returned by receive().
+// Return true only after the node's own updated identity record is stored for
+// the next reboot. Called with the same storage context as SaveSequence. See §4.1.2.
+using SaveIdentity = bool (*)(void* context, const IdentityRecord& record);
+
+// One node's packet and routing state. Route, duplicate and session arrays
+// belong to the caller. The radio adapter sends packets returned by receive().
 // Relay permission comes from the verified own identity record at start().
+// Each session slot holds the current session with one peer; sessionCount
+// limits how many peers the node can hold sessions with at once. See §4.3.1.
+// When authentication is supplied, it must have been constructed with the
+// same IdentityRecord object passed as ownIdentity, or start() fails.
 class Node {
 public:
     Node(std::uint16_t nodeId, std::uint16_t networkId,
@@ -44,10 +52,12 @@ public:
          DuplicateRecord* duplicateStorage, std::size_t duplicateCapacity,
          std::uint32_t duplicateRetention, std::uint32_t retainedSequence,
          SaveSequence saveSequence, void* storageContext,
-         Session* session = nullptr, VerifyControl verifyControl = nullptr,
+         Session* sessions = nullptr, std::size_t sessionCount = 0,
+         VerifyControl verifyControl = nullptr,
          void* verifyContext = nullptr, AuthenticationAttempt* authentication = nullptr,
          IdentityStore* identities = nullptr, const std::uint8_t* rootPublicKey = nullptr,
-         IdentityRecord* ownIdentity = nullptr, StaticRouteState* staticRoutes = nullptr);
+         IdentityRecord* ownIdentity = nullptr, StaticRouteState* staticRoutes = nullptr,
+         SaveIdentity saveIdentity = nullptr);
     Node(const Node&) = delete;
     Node& operator=(const Node&) = delete;
 
@@ -55,6 +65,12 @@ public:
     RoutingTable& routes();
     std::uint32_t destinationSequence() const;
     SendError lastSendError() const;
+    // Returns true once after a failed save of the node's own identity record
+    // or a known identity version. The newer values still apply in memory,
+    // because a role update must take effect immediately. See §4.1.2.
+    bool takeStorageFailure();
+    // The active session with peerId, or nullptr.
+    Session* sessionWith(std::uint16_t peerId);
 
     // Saves the advanced sequence before returning a new RREQ. On save failure,
     // no packet is returned. The sender remembers its own RREQ. See §6.3.
@@ -109,7 +125,8 @@ private:
     SaveSequence saveSequence_;
     void* storageContext_;
     PacketIdAllocator ids_;
-    Session* session_;
+    Session* sessions_;
+    std::size_t sessionCount_;
     VerifyControl verifyControl_;
     void* verifyContext_;
     AuthenticationAttempt* authentication_;
@@ -130,6 +147,8 @@ private:
     PacketHeader pendingHeader_;
     bool hasPending_;
     SendError lastSendError_;
+    SaveIdentity saveIdentity_;
+    bool storageFailed_;
 
     bool makeProtected(MessageType type, std::uint16_t destinationId,
                        const std::uint8_t* body, std::size_t bodySize,
@@ -138,6 +157,10 @@ private:
                    const std::uint8_t* body, std::size_t bodySize,
                    std::uint32_t now, OutgoingPacket& output);
     bool applyStaticRoute(const Src& route, bool& installed);
+    void expireSessions(std::uint32_t now);
+    // The peer's current slot, so a new session replaces it, or a free slot.
+    Session* slotForAuthentication(std::uint16_t peerId);
+    void applyOwnIdentity(const IdentityRecord& record);
 };
 
 } // namespace lmcp

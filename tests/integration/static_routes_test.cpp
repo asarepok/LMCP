@@ -54,16 +54,16 @@ struct Fixture {
     lmcp::RouteEntry adminRoutes[3]{}, aRoutes[3]{}, bRoutes[3]{}, cRoutes[3]{};
     lmcp::DuplicateRecord adminSeen[8]{}, aSeen[8]{}, bSeen[8]{}, cSeen[8]{};
     lmcp::Node admin{9, 0x1234, 3, adminRoutes, 3, adminSeen, 8, 1000, 0,
-                     saveSequence, nullptr, nullptr, nullptr, nullptr, nullptr,
+                     saveSequence, nullptr, nullptr, 0, nullptr, nullptr, nullptr,
                      &adminStore, rootPublic, &adminRecord, &adminState};
     lmcp::Node a{1, 0x1234, 3, aRoutes, 3, aSeen, 8, 1000, 0,
-                 saveSequence, nullptr, nullptr, nullptr, nullptr, nullptr,
+                 saveSequence, nullptr, nullptr, 0, nullptr, nullptr, nullptr,
                  &aStore, rootPublic, &aRecord, &aState};
     lmcp::Node b{2, 0x1234, 3, bRoutes, 3, bSeen, 8, 1000, 0,
-                 saveSequence, nullptr, nullptr, nullptr, nullptr, nullptr,
+                 saveSequence, nullptr, nullptr, 0, nullptr, nullptr, nullptr,
                  &bStore, rootPublic, &bRecord, &bState};
     lmcp::Node c{3, 0x1234, 3, cRoutes, 3, cSeen, 8, 1000, 0,
-                 saveSequence, nullptr, nullptr, nullptr, nullptr, nullptr,
+                 saveSequence, nullptr, nullptr, 0, nullptr, nullptr, nullptr,
                  &cStore, rootPublic, &cRecord, &cState};
 
     Fixture() {
@@ -211,7 +211,7 @@ void test_reboot_keeps_counter_and_rejects_old_configuration() {
     lmcp::KnownIdentity known[2]{};
     lmcp::IdentityStore identities(known, 2);
     lmcp::Node rebooted(2, 0x1234, 3, routes, 2, seen, 4, 1000, 0,
-                        saveSequence, nullptr, nullptr, nullptr, nullptr, nullptr,
+                        saveSequence, nullptr, nullptr, 0, nullptr, nullptr, nullptr,
                         &identities, f.rootPublic, &f.bRecord, &state);
     TEST_ASSERT_TRUE(rebooted.start(4, 0));
     auto result = rebooted.receive(retry.bytes, retry.size, 5, false, forwarded,
@@ -263,7 +263,7 @@ void test_node_without_static_table_still_forwards_valid_src() {
     lmcp::KnownIdentity known[2]{};
     lmcp::IdentityStore identities(known, 2);
     lmcp::Node node(4, 0x1234, 3, routes, 1, seen, 4, 1000, 0,
-                    saveSequence, nullptr, nullptr, nullptr, nullptr, nullptr,
+                    saveSequence, nullptr, nullptr, 0, nullptr, nullptr, nullptr,
                     &identities, f.rootPublic);
     TEST_ASSERT_TRUE(node.start(0, 0));
     std::uint8_t body[4]{};
@@ -295,7 +295,7 @@ void test_intermediate_needs_space_for_both_routes() {
     lmcp::StaticCounterRecord records[2]{};
     lmcp::StaticRouteState state(records, 2, 0, saveStatic, &saved);
     lmcp::Node b(2, 0x1234, 3, oneSlot, 1, seen, 4, 1000, 0,
-                 saveSequence, nullptr, nullptr, nullptr, nullptr, nullptr,
+                 saveSequence, nullptr, nullptr, 0, nullptr, nullptr, nullptr,
                  &identities, f.rootPublic, &f.bRecord, &state);
     TEST_ASSERT_TRUE(b.start(0, 0));
     std::uint8_t body[4]{};

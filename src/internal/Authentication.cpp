@@ -53,6 +53,7 @@ void AuthenticationAttempt::cancel() {
 }
 
 const SessionKeys& AuthenticationAttempt::candidateKeys() const { return candidate_; }
+const IdentityRecord& AuthenticationAttempt::identityRecord() const { return provisionedIdentity_; }
 
 bool AuthenticationAttempt::start(std::uint16_t peerId, AuthA& message) {
     if (phase_ != Phase::Idle || peerId == provisionedIdentity_.nodeId) return false;

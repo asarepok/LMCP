@@ -215,6 +215,12 @@ private:
     bool hasExpiry_;
 };
 
+// Role bits in an identity record. See architecture.md §4.1.1.
+constexpr std::uint8_t ROLE_RELAY = 0x01;
+constexpr std::uint8_t ROLE_ADMINISTRATOR = 0x02;
+constexpr std::uint8_t ROLE_ENDPOINT = 0x04;
+constexpr std::uint8_t ROLE_RESERVED_MASK = 0xf8;
+
 // The fields of a node's identity record. See architecture.md §4.1.1.
 struct IdentityRecord {
     std::uint16_t networkId;
@@ -280,9 +286,17 @@ enum class IdentityResult : std::uint8_t {
     Full
 };
 
+// Return true only after the entry is stored for the next restart. See §4.1.2.
+using SaveKnownIdentity = bool (*)(void* context, const KnownIdentity& identity);
+
+// The newest version known for each node must survive a restart, or a
+// restarted node would accept an older record with revoked roles. See §4.1.2.
 class IdentityStore {
 public:
-    IdentityStore(KnownIdentity* entries, std::size_t capacity);
+    // The first restoredCount entries hold values loaded from storage at
+    // startup. Without save, the store keeps entries only in memory.
+    IdentityStore(KnownIdentity* entries, std::size_t capacity, std::size_t restoredCount = 0,
+                  SaveKnownIdentity save = nullptr, void* context = nullptr);
     IdentityStore(const IdentityStore&) = delete;
     IdentityStore& operator=(const IdentityStore&) = delete;
 
@@ -290,11 +304,19 @@ public:
     IdentityResult accept(const IdentityRecord& record, const std::uint8_t* rootPublicKey,
                           std::uint16_t networkId, std::uint16_t peerId);
     const KnownIdentity* find(std::uint16_t nodeId) const;
+    // A failed save keeps the newer entry in memory because it must take effect
+    // now. Returns true once after each failure so the caller can report it.
+    bool takeSaveFailure();
 
 private:
     KnownIdentity* entries_;
     std::size_t capacity_;
     std::size_t count_;
+    SaveKnownIdentity save_;
+    void* context_;
+    bool saveFailed_;
+
+    void store(const KnownIdentity& entry);
 };
 
 } // namespace lmcp

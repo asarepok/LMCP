@@ -386,8 +386,21 @@ bool verifyPeerIdentity(const IdentityRecord& record, const std::uint8_t* rootPu
            verifyIdentityRecord(record, rootPublicKey);
 }
 
-IdentityStore::IdentityStore(KnownIdentity* entries, std::size_t capacity)
-    : entries_(entries), capacity_(entries == nullptr ? 0 : capacity), count_(0) {}
+IdentityStore::IdentityStore(KnownIdentity* entries, std::size_t capacity, std::size_t restoredCount,
+                             SaveKnownIdentity save, void* context)
+    : entries_(entries), capacity_(entries == nullptr ? 0 : capacity),
+      count_(restoredCount < capacity_ ? restoredCount : capacity_),
+      save_(save), context_(context), saveFailed_(false) {}
+
+void IdentityStore::store(const KnownIdentity& entry) {
+    if (save_ != nullptr && !save_(context_, entry)) saveFailed_ = true;
+}
+
+bool IdentityStore::takeSaveFailure() {
+    const bool failed = saveFailed_;
+    saveFailed_ = false;
+    return failed;
+}
 
 const KnownIdentity* IdentityStore::find(std::uint16_t nodeId) const {
     for (std::size_t i = 0; i < count_; ++i) {
@@ -398,7 +411,7 @@ const KnownIdentity* IdentityStore::find(std::uint16_t nodeId) const {
 
 IdentityResult IdentityStore::accept(const IdentityRecord& record, const std::uint8_t* rootPublicKey,
                                      std::uint16_t networkId, std::uint16_t peerId) {
-    if (record.recordVersion == 0 || (record.roles & 0xf8) != 0 ||
+    if (record.recordVersion == 0 || (record.roles & ROLE_RESERVED_MASK) != 0 ||
         !verifyPeerIdentity(record, rootPublicKey, networkId, peerId)) {
         return IdentityResult::Invalid;
     }
@@ -411,11 +424,13 @@ IdentityResult IdentityStore::accept(const IdentityRecord& record, const std::ui
         if (record.recordVersion > entry.recordVersion) {
             entry.recordVersion = record.recordVersion;
             entry.roles = record.roles;
+            store(entry);
         }
         return IdentityResult::Accepted;
     }
     if (count_ == capacity_) return IdentityResult::Full;
-    entries_[count_++] = {record.nodeId, record.recordVersion, record.roles};
+    entries_[count_] = {record.nodeId, record.recordVersion, record.roles};
+    store(entries_[count_++]);
     return IdentityResult::Accepted;
 }
 

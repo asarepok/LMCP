@@ -201,7 +201,7 @@ bool verifySrcPacket(const std::uint8_t* packet, std::size_t size,
     Src parsed{};
     if (!readSrc(packet + HEADER_SIZE, size - HEADER_SIZE, parsed) || !validSrcPath(parsed) ||
         parsed.administrator.nodeId != header.sourceId ||
-        (parsed.administrator.roles & 2) == 0 ||
+        (parsed.administrator.roles & ROLE_ADMINISTRATOR) == 0 ||
         !verifyPeerIdentity(parsed.administrator, rootPublicKey, networkId, header.sourceId)) return false;
     const auto known = identities.find(header.sourceId);
     if (known != nullptr && (parsed.administrator.recordVersion < known->recordVersion ||

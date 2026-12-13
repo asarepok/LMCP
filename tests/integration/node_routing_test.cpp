@@ -71,7 +71,7 @@ void test_three_nodes_discover_route_when_packets_arrive() {
     SignedIdentity bIdentity(2);
     lmcp::Node a(1, 0x1234, 2, aRoutes, 3, aSeen, 8, 1000, 0, saveSequence, &aStored);
     lmcp::Node b(2, 0x1234, 2, bRoutes, 3, bSeen, 8, 1000, 0, saveSequence, &bStored,
-                 nullptr, nullptr, nullptr, nullptr, nullptr,
+                 nullptr, 0, nullptr, nullptr, nullptr, nullptr,
                  bIdentity.rootPublic, &bIdentity.record);
     lmcp::Node c(3, 0x1234, 2, cRoutes, 3, cSeen, 8, 1000, 4, saveSequence, &cStored);
     TEST_ASSERT_TRUE(a.start(0, 0));
@@ -141,7 +141,7 @@ void test_relay_role_requires_a_verified_identity() {
     lmcp::Node source(1, 0x1234, 2, sourceRoutes, 1, sourceSeen, 2, 1000, 0,
                       saveSequence, &stored);
     lmcp::Node unprivileged(2, 0x1234, 2, unprivilegedRoutes, 1, unprivilegedSeen, 2,
-                            1000, 0, saveSequence, &stored, nullptr, nullptr, nullptr,
+                            1000, 0, saveSequence, &stored, nullptr, 0, nullptr, nullptr,
                             nullptr, nullptr, noRelay.rootPublic, &noRelay.record);
     TEST_ASSERT_TRUE(source.start(0, 0));
     TEST_ASSERT_TRUE(unprivileged.start(0, 0));
@@ -154,7 +154,7 @@ void test_relay_role_requires_a_verified_identity() {
 
     noRelay.record.roles = 1; // The root signature still authorizes roles = 0.
     lmcp::Node forged(2, 0x1234, 2, forgedRoutes, 1, forgedSeen, 2, 1000, 0,
-                      saveSequence, &stored, nullptr, nullptr, nullptr, nullptr,
+                      saveSequence, &stored, nullptr, 0, nullptr, nullptr, nullptr,
                       nullptr, noRelay.rootPublic, &noRelay.record);
     TEST_ASSERT_TRUE(forged.start(0, 0));
     result = forged.receive(request.bytes, request.size, 1, false,
@@ -168,7 +168,7 @@ void test_route_miss_does_not_acknowledge_data() {
     StoredSequence stored{0, 0, false};
     SignedIdentity relayIdentity(2);
     lmcp::Node relay(2, 0x1234, 2, routes, 1, seen, 2, 1000, 0,
-                     saveSequence, &stored, nullptr, nullptr, nullptr, nullptr, nullptr,
+                     saveSequence, &stored, nullptr, 0, nullptr, nullptr, nullptr, nullptr,
                      relayIdentity.rootPublic, &relayIdentity.record);
     TEST_ASSERT_TRUE(relay.start(0, 0));
     lmcp::PacketHeader data{};

@@ -39,6 +39,10 @@ public:
     // The caller reports the failure to the application. An active session is unchanged.
     void cancel();
 
+    // Node checks that this is the same object as its own identity record, so a
+    // role update received by Node is also used by the next authentication.
+    const IdentityRecord& identityRecord() const;
+
     // Candidate keys are not an active session. Confirmation is handled separately.
     const SessionKeys& candidateKeys() const;
 
