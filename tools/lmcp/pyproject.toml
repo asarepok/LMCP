@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lmcp"
+dynamic = ["version"]
+description = "Provisioning tool for LMCP LoRa mesh boards"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = ["pyserial>=3.5", "cryptography>=42"]
+
+[project.scripts]
+lmcp = "lmcp.cli:main"
+
+[tool.setuptools]
+packages = ["lmcp"]
+
+[tool.setuptools.dynamic]
+version = { attr = "lmcp.__version__" }

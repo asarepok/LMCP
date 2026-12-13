@@ -1,0 +1,224 @@
+"""Tests for the lmcp tool. Run from tools/lmcp: python3 -m unittest discover -s tests
+
+The end-to-end tests run lmcp add against lmcp_board_fixture, which runs the
+boards' own provisioning code on a pseudo-terminal. Set LMCP_BOARD_FIXTURE to
+its path, or build it in <repo>/build; without it those tests are skipped.
+"""
+
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import tty
+import unittest
+from pathlib import Path
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+
+TOOL = Path(__file__).resolve().parents[1]
+REPO = TOOL.parents[1]
+sys.path.insert(0, str(TOOL))
+
+from lmcp.board import Board, BoardError, parse_line  # noqa: E402
+from lmcp.network import Network, NetworkError  # noqa: E402
+from lmcp.record import build_record, names_blob, normalize_name, read_record, role_bits, SIGNED_SIZE  # noqa: E402
+
+FIXTURE = Path(os.environ.get("LMCP_BOARD_FIXTURE") or REPO / "build/lmcp_board_fixture")
+
+
+class TemporaryHome(unittest.TestCase):
+    def setUp(self):
+        self.home = tempfile.TemporaryDirectory()
+        self.saved = os.environ.get("LMCP_HOME")
+        os.environ["LMCP_HOME"] = self.home.name
+
+    def tearDown(self):
+        if self.saved is None:
+            os.environ.pop("LMCP_HOME", None)
+        else:
+            os.environ["LMCP_HOME"] = self.saved
+        self.home.cleanup()
+
+
+class RecordTest(unittest.TestCase):
+    def test_layout_and_signature(self):
+        root = Ed25519PrivateKey.generate()
+        key = bytes(range(32))
+        record = build_record(0x1234, 0x0007, role_bits(["endpoint", "relay"]), 2, key, root.sign)
+        self.assertEqual(len(record), 103)
+        self.assertEqual(record[:7].hex(), "12340007050002")
+        self.assertEqual(record[7:39], key)
+        root.public_key().verify(record[39:], record[:SIGNED_SIZE])  # raises if wrong
+        self.assertEqual(read_record(record)[:4], (0x1234, 7, 0x05, 2))
+
+    def test_rejects_reserved_ids(self):
+        sign = Ed25519PrivateKey.generate().sign
+        for network_id, node_id in ((0, 1), (1, 0), (0xFFFF, 1), (1, 0xFFFF)):
+            with self.assertRaises(ValueError):
+                build_record(network_id, node_id, 4, 1, bytes(32), sign)
+
+    def test_names(self):
+        self.assertEqual(normalize_name(" Drone "), "drone")
+        self.assertEqual(normalize_name("relay_1-a"), "relay_1-a")
+        for bad in ("", "a" * 17, "drone one", "dröne", "a.b"):
+            self.assertIsNone(normalize_name(bad), bad)
+        self.assertEqual(names_blob([(1, "drone"), (0x0102, "gs")]).hex(), "000105" + b"drone".hex() + "010202" +
+                         b"gs".hex())
+        self.assertEqual(len(names_blob([(i, "n") for i in range(1, 30)])), 16 * 4)
+
+
+class NetworkTest(TemporaryHome):
+    def test_create_load_unlock(self):
+        network, key = Network.create("drone-net", "correct horse")
+        self.assertTrue(0 < network.network_id < 0xFFFF)
+        directory = Path(self.home.name) / "drone-net"
+        self.assertEqual(stat.S_IMODE((directory / "root.key").stat().st_mode), 0o600)
+        self.assertNotIn("PRIVATE", (directory / "network.json").read_text())
+        loaded = Network.load("drone-net")
+        self.assertEqual(loaded.root_public_key, network.root_public_key)
+        self.assertEqual(loaded.unlock("correct horse").sign(b"x"), key.sign(b"x"))
+        with self.assertRaisesRegex(NetworkError, "wrong password"):
+            loaded.unlock("wrong")
+        with self.assertRaises(NetworkError):
+            Network.create("drone-net", "correct horse")
+
+    def test_node_ids_and_names(self):
+        network, _ = Network.create("n", "password1")
+        self.assertEqual(network.next_node_id(), 1)
+        network.add_node("drone", 1, ["endpoint"], 1, bytes(32))
+        network.add_node("relay", 3, ["relay"], 1, bytes([1]) * 32)
+        self.assertEqual(network.next_node_id(), 2)
+        with self.assertRaisesRegex(NetworkError, "already"):
+            network.check_new_name("DRONE")
+        self.assertEqual(network.check_new_name("Ground"), "ground")
+        self.assertEqual(Network.load("n").find_key(bytes([1]) * 32)["name"], "relay")
+
+
+class LineTest(unittest.TestCase):
+    PUB = "ab" * 32
+
+    def test_parse(self):
+        self.assertEqual(parse_line(f"LMCP HELLO v1 pub={self.PUB}").state, "waiting")
+        self.assertEqual(parse_line(f"LMCP INFO v1 state=waiting pub={self.PUB}").state, "waiting")
+        info = parse_line(f"LMCP INFO v1 state=provisioned node=0007 net=12ab version=3 pub={self.PUB}")
+        self.assertEqual((info.state, info.node_id, info.network_id, info.version), ("provisioned", 7, 0x12AB, 3))
+        self.assertEqual(info.public_key, bytes.fromhex(self.PUB))
+        for other in ("LMCP: ready as drone", "LMCP HELLO v2 pub=" + self.PUB, "LMCP HELLO v1 pub=abcd",
+                      "LMCP INFO v1 state=provisioned pub=" + self.PUB, "hello", ""):
+            self.assertIsNone(parse_line(other), other)
+
+
+@unittest.skipUnless(FIXTURE.is_file(), f"build lmcp_board_fixture first ({FIXTURE})")
+class EndToEndTest(TemporaryHome):
+    """lmcp add against boards running the real provisioning code."""
+
+    def setUp(self):
+        super().setUp()
+        self.boards = []
+
+    def tearDown(self):
+        for process, master, slave in self.boards:
+            process.kill()
+            process.wait()
+            os.close(master)
+            os.close(slave)
+        super().tearDown()
+
+    def board(self, seed):
+        """Start a board. Returns the serial device to open."""
+        master, slave = os.openpty()
+        tty.setraw(slave)
+        process = subprocess.Popen([str(FIXTURE), str(seed)], stdin=master, stdout=master)
+        self.boards.append((process, master, slave))
+        return os.ttyname(slave)
+
+    def lmcp(self, *args, password="drone-net-pw"):
+        env = dict(os.environ, LMCP_PASSWORD=password, PYTHONPATH=str(TOOL))
+        result = subprocess.run([sys.executable, "-m", "lmcp", *args], env=env, stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=30)
+        return result.returncode, result.stdout + result.stderr
+
+    def stored(self, device):
+        """The values the board saved, read through its test-only DUMP line."""
+        with Board(device) as board:
+            board.send("TEST DUMP")
+            values, deadline = {}, time.monotonic() + 5
+            while True:
+                line = board.read_line(deadline)
+                self.assertIsNotNone(line, "no dump")
+                if line == "TEST END":
+                    return values
+                if line.startswith("TEST "):
+                    key, _, value = line[5:].partition("=")
+                    values[key] = value
+
+    def test_add_two_boards(self):
+        drone = self.board(1)
+        code, output = self.lmcp("add", "--port", drone, "--name", "Drone", "--roles", "endpoint",
+                                 "--network", "drone-net")
+        self.assertEqual(code, 0, output)
+        self.assertIn("No network yet", output)
+        self.assertIn("drone is node 1.", output)
+
+        network = Network.load("drone-net")
+        stored = self.stored(drone)
+        record = bytes.fromhex(stored["rec"])
+        network_id, node_id, roles, version, key, _ = read_record(record)
+        self.assertEqual((network_id, node_id, roles, version), (network.network_id, 1, 0x04, 1))
+        Ed25519PublicKey.from_public_bytes(network.root_public_key).verify(record[39:], record[:SIGNED_SIZE])
+        self.assertEqual(stored["root"], network.root_public_key.hex())
+        self.assertEqual(stored["lease"], "000493e0")  # 300000 ms
+        self.assertEqual(stored["names"], names_blob([(1, "drone")]).hex())
+        self.assertEqual(network.nodes, [{"name": "drone", "id": 1, "roles": ["endpoint"], "version": 1,
+                                          "public_key": key.hex()}])
+
+        relay = self.board(100)
+        code, output = self.lmcp("add", "--port", relay, "--name", "relay1", "--roles", "relay,endpoint")
+        self.assertEqual(code, 0, output)
+        self.assertNotIn("No network yet", output)
+        self.assertIn("relay1 is node 2.", output)
+        stored = self.stored(relay)
+        self.assertEqual(read_record(bytes.fromhex(stored["rec"]))[2], 0x05)
+        self.assertEqual(stored["names"], names_blob([(1, "drone"), (2, "relay1")]).hex())
+
+        # The first board is no longer waiting.
+        code, output = self.lmcp("add", "--port", drone, "--name", "other", "--roles", "endpoint")
+        self.assertEqual(code, 1)
+        self.assertIn("already provisioned as drone (node 1)", output)
+
+    def test_refusals_leave_the_board_waiting(self):
+        Network.create("drone-net", "drone-net-pw")
+        device = self.board(1)
+        code, output = self.lmcp("add", "--port", device, "--name", "drone", "--roles", "endpoint",
+                                 password="wrong")
+        self.assertEqual(code, 1)
+        self.assertIn("wrong password", output)
+        Network.load("drone-net").add_node("drone", 1, ["endpoint"], 1, bytes(32))
+        code, output = self.lmcp("add", "--port", device, "--name", "DRONE", "--roles", "endpoint")
+        self.assertEqual(code, 1)
+        self.assertIn("already a node named drone", output)
+        code, output = self.lmcp("add", "--port", device, "--name", "ground", "--roles", "pilot")
+        self.assertEqual(code, 1)
+        self.assertIn("roles are endpoint, relay and admin", output)
+        self.assertNotIn("rec", self.stored(device))
+        code, output = self.lmcp("add", "--port", device, "--name", "ground", "--roles", "ground")
+        self.assertEqual(code, 0, output)
+        self.assertIn("ground is node 2.", output)
+        self.assertEqual(read_record(bytes.fromhex(self.stored(device)["rec"]))[2], 0x06)
+
+    def test_no_board_on_port(self):
+        master, slave = os.openpty()
+        try:
+            code, output = self.lmcp("add", "--port", os.ttyname(slave), "--name", "x", "--roles", "endpoint")
+        finally:
+            os.close(master)
+            os.close(slave)
+        self.assertEqual(code, 1)
+        self.assertIn("no LMCP board answered", output)
+
+
+if __name__ == "__main__":
+    unittest.main()

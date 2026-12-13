@@ -74,6 +74,26 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtu
   add_executable(lmcp_authentication_fixture tests/integration/fixtures/lmcp_authentication_fixture.cpp)
   target_link_libraries(lmcp_authentication_fixture PRIVATE lmcp)
 endif()
+if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/lmcp_board_fixture.cpp")
+  add_executable(lmcp_board_fixture tests/integration/fixtures/lmcp_board_fixture.cpp)
+  target_link_libraries(lmcp_board_fixture PRIVATE lmcp)
+  # The provisioning tool's own tests, run against this fixture as a board.
+  find_package(Python3 COMPONENTS Interpreter)
+  if(Python3_FOUND)
+    execute_process(COMMAND ${Python3_EXECUTABLE} -c "import serial, cryptography"
+                    RESULT_VARIABLE LMCP_TOOL_MODULES OUTPUT_QUIET ERROR_QUIET)
+  endif()
+  if(Python3_FOUND AND NOT LMCP_TOOL_MODULES EQUAL 0)
+    message(STATUS "lmcp_tool_test skipped: ${Python3_EXECUTABLE} lacks pyserial or cryptography "
+                   "(set Python3_EXECUTABLE to a Python that has them)")
+  elseif(Python3_FOUND)
+    add_test(NAME lmcp_tool_test
+             COMMAND ${Python3_EXECUTABLE} -m unittest discover -s tests
+             WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tools/lmcp")
+    set_tests_properties(lmcp_tool_test PROPERTIES
+                         ENVIRONMENT "LMCP_BOARD_FIXTURE=$<TARGET_FILE:lmcp_board_fixture>")
+  endif()
+endif()
 if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/packet_test.cpp")
   set(UNITY_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.deps/unity" CACHE PATH "Unity source directory")
   if(NOT EXISTS "${UNITY_ROOT}/src/unity.c")
