@@ -12,7 +12,8 @@ Node::Node(std::uint16_t nodeId, std::uint16_t networkId, bool relayEnabled,
            SaveSequence saveSequence, void* storageContext,
            Session* session, VerifyControl verifyControl, void* verifyContext,
            AuthenticationAttempt* authentication, IdentityStore* identities,
-           const std::uint8_t* rootPublicKey, IdentityRecord* ownIdentity)
+           const std::uint8_t* rootPublicKey, IdentityRecord* ownIdentity,
+           StaticRouteState* staticRoutes)
     : nodeId_(nodeId), networkId_(networkId), relayEnabled_(relayEnabled),
       initialHopLimit_(initialHopLimit),
       routes_(routeStorage, routeCapacity),
@@ -21,7 +22,8 @@ Node::Node(std::uint16_t nodeId, std::uint16_t networkId, bool relayEnabled,
       ids_(), session_(session),
       verifyControl_(verifyControl), verifyContext_(verifyContext),
       authentication_(authentication), identities_(identities), rootPublicKey_(rootPublicKey),
-      ownIdentity_(ownIdentity), authoBytes_{}, authoSize_(0), authoPacketId_(0),
+      ownIdentity_(ownIdentity), staticRoutes_(staticRoutes),
+      authoBytes_{}, authoSize_(0), authoPacketId_(0),
       deliveryHeader_{}, awaitingDelivery_(false), pingPacketId_(0), pingPeerId_(0),
       awaitingPong_(false),
       pendingBytes_{}, pending_(pendingBytes_, sizeof(pendingBytes_)),
@@ -207,6 +209,120 @@ bool Node::broadcastIdentityUpdate(const IdentityRecord& record, std::uint32_t n
     return true;
 }
 
+bool Node::applyStaticRoute(const Src& route, bool& installed) {
+    installed = false;
+    if (staticRoutes_ == nullptr) return false;
+    const std::uint16_t first = route.nodeIds[0];
+    const std::uint16_t last = route.nodeIds[route.nodeCount - 1];
+    for (std::size_t i = 0; i < route.nodeCount; ++i) {
+        if (route.nodeIds[i] != nodeId_) continue;
+        const bool intermediate = i != 0 && i + 1 != route.nodeCount;
+        if (intermediate && !relayEnabled_) return false;
+        if (intermediate ? !routes_.canInstallStaticPair(first, last)
+                         : !routes_.canInstallStatic(i == 0 ? last : first)) return false;
+        const auto result = staticRoutes_->accept(route.administrator.nodeId,
+            first, last, route.configurationCounter);
+        if (result == StaticCounterResult::Old) return true;
+        if (result != StaticCounterResult::New) return false;
+        const bool saved = intermediate
+            ? routes_.installStaticPair(first, route.nodeIds[i - 1],
+                  static_cast<std::uint8_t>(i), last, route.nodeIds[i + 1],
+                  static_cast<std::uint8_t>(route.nodeCount - i - 1))
+            : i == 0
+                ? routes_.installStatic(last, route.nodeIds[1],
+                    static_cast<std::uint8_t>(route.nodeCount - 1))
+                : routes_.installStatic(first, route.nodeIds[i - 1],
+                    static_cast<std::uint8_t>(i));
+        if (!saved) return false;
+        installed = true;
+        return true;
+    }
+    return true;
+}
+
+bool Node::broadcastStaticRoute(const std::uint16_t* path, std::uint8_t nodeCount,
+                                const std::uint8_t (&signingKey)[SIGNING_PRIVATE_KEY_SIZE],
+                                std::uint32_t now, OutgoingPacket& output) {
+    output.size = 0;
+    lastSendError_ = SendError::None;
+    if (staticRoutes_ == nullptr || ownIdentity_ == nullptr || identities_ == nullptr ||
+        rootPublicKey_ == nullptr || path == nullptr || srcBodySize(nodeCount) == 0 ||
+        ownIdentity_->nodeId != nodeId_ || ownIdentity_->networkId != networkId_ ||
+        (ownIdentity_->roles & 2) == 0 ||
+        !verifyIdentityRecord(*ownIdentity_, rootPublicKey_)) {
+        lastSendError_ = SendError::AuthenticationFailed;
+        return false;
+    }
+    for (std::size_t i = 0; i < nodeCount; ++i) {
+        if (path[i] == 0xffff) { lastSendError_ = SendError::NoRoute; return false; }
+        for (std::size_t j = 0; j < i; ++j)
+            if (path[i] == path[j]) { lastSendError_ = SendError::NoRoute; return false; }
+    }
+    std::uint16_t id;
+    if (!ids_.allocate(now, id)) { lastSendError_ = SendError::NotReady; return false; }
+    Src route{};
+    route.administrator = *ownIdentity_;
+    route.nodeCount = nodeCount;
+    for (std::size_t i = 0; i < nodeCount; ++i) route.nodeIds[i] = path[i];
+    if (!staticRoutes_->advanceOwn(nodeId_, route.configurationCounter)) {
+        lastSendError_ = SendError::StorageFailed;
+        return false;
+    }
+    PacketHeader header{};
+    header.messageType = static_cast<std::uint8_t>(MessageType::SRC);
+    header.networkId = networkId_;
+    header.sourceId = nodeId_;
+    header.destinationId = 0xffff;
+    header.nextHopId = 0xffff;
+    header.currentSenderId = nodeId_;
+    header.hopLimit = initialHopLimit_;
+    header.packetId = id;
+    const std::size_t size = HEADER_SIZE + srcBodySize(nodeCount);
+    if (!writeHeader(header, output.bytes, size) ||
+        !writeSrc(route, output.bytes + HEADER_SIZE, size - HEADER_SIZE) ||
+        !signSrcPacket(output.bytes, size, signingKey) ||
+        !verifySrcPacket(output.bytes, size, networkId_, rootPublicKey_, *identities_, route)) {
+        lastSendError_ = SendError::AuthenticationFailed;
+        return false;
+    }
+    bool installed = false;
+    if (!applyStaticRoute(route, installed)) { lastSendError_ = SendError::StorageFailed; return false; }
+    output.size = size;
+    duplicates_.remember(header, now);
+    return true;
+}
+
+bool Node::retryStaticRoute(const OutgoingPacket& previous,
+                            const std::uint8_t (&signingKey)[SIGNING_PRIVATE_KEY_SIZE],
+                            std::uint32_t now, OutgoingPacket& output) {
+    if (&previous == &output) return false;
+    output.size = 0;
+    lastSendError_ = SendError::None;
+    if (staticRoutes_ == nullptr || identities_ == nullptr || rootPublicKey_ == nullptr ||
+        previous.size > MAX_PACKET_SIZE) return false;
+    Src route{};
+    PacketHeader header{};
+    if (!verifySrcPacket(previous.bytes, previous.size, networkId_, rootPublicKey_, *identities_, route) ||
+        !readHeader(previous.bytes, previous.size, header) || header.sourceId != nodeId_ ||
+        route.configurationCounter != staticRoutes_->ownCounter()) return false;
+    std::uint16_t id;
+    if (!ids_.allocate(now, id)) { lastSendError_ = SendError::NotReady; return false; }
+    std::memcpy(output.bytes, previous.bytes, previous.size);
+    header.packetId = id;
+    header.currentSenderId = nodeId_;
+    header.hopLimit = initialHopLimit_;
+    if (!writeHeader(header, output.bytes, previous.size) ||
+        !signSrcPacket(output.bytes, previous.size, signingKey) ||
+        !verifySrcPacket(output.bytes, previous.size, networkId_, rootPublicKey_,
+                         *identities_, route)) {
+        lastSendError_ = SendError::AuthenticationFailed;
+        return false;
+    }
+    output.size = previous.size;
+    duplicates_.remember(header, now);
+    return true;
+}
+
 bool Node::requestRoute(std::uint16_t destinationId, std::uint8_t hopLimit,
                         std::uint32_t now, OutgoingPacket& output) {
     output.size = 0;
@@ -235,6 +351,33 @@ ReceiveOutcome Node::receive(const std::uint8_t* packet, std::size_t packetSize,
     ReceiveOutcome outcome{ProcessResult::InvalidPacket, 0, false, 0, false};
     if (session_ != nullptr) session_->expireIfDue(now);
     PacketHeader header{};
+    if (identities_ != nullptr && rootPublicKey_ != nullptr &&
+        checkReceivedPacket(packet, packetSize, networkId_, nodeId_, header) == ReceiveCheckResult::Accepted &&
+        static_cast<MessageType>(header.messageType) == MessageType::SRC) {
+        Src route{};
+        if (!verifySrcPacket(packet, packetSize, networkId_, rootPublicKey_, *identities_, route)) {
+            outcome.check = ProcessResult::SecurityFailed;
+            return outcome;
+        }
+        if (duplicates_.contains(header, now)) {
+            outcome.check = ProcessResult::Repeated;
+            return outcome;
+        }
+        duplicates_.remember(header, now);
+        outcome.check = ProcessResult::Accepted;
+        if (staticRoutes_ != nullptr && !applyStaticRoute(route, outcome.staticRouteInstalled))
+            outcome.staticRouteInstallFailed = true;
+        if (header.hopLimit > 1) {
+            std::memcpy(output[0].bytes, packet, packetSize);
+            header.currentSenderId = nodeId_;
+            --header.hopLimit;
+            if (writeHeader(header, output[0].bytes, packetSize)) {
+                output[0].size = packetSize;
+                outcome.outgoingCount = 1;
+            }
+        }
+        return outcome;
+    }
     if (identities_ != nullptr && rootPublicKey_ != nullptr &&
         checkReceivedPacket(packet, packetSize, networkId_, nodeId_, header) == ReceiveCheckResult::Accepted &&
         static_cast<MessageType>(header.messageType) == MessageType::MODI) {

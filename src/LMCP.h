@@ -21,6 +21,8 @@ struct ReceiveOutcome {
     bool sessionEstablished;
     bool deliveryAcknowledged;
     bool pongReceived;
+    bool staticRouteInstalled;
+    bool staticRouteInstallFailed;
 };
 
 enum class SendError : std::uint8_t {
@@ -44,7 +46,7 @@ public:
          Session* session = nullptr, VerifyControl verifyControl = nullptr,
          void* verifyContext = nullptr, AuthenticationAttempt* authentication = nullptr,
          IdentityStore* identities = nullptr, const std::uint8_t* rootPublicKey = nullptr,
-         IdentityRecord* ownIdentity = nullptr);
+         IdentityRecord* ownIdentity = nullptr, StaticRouteState* staticRoutes = nullptr);
     Node(const Node&) = delete;
     Node& operator=(const Node&) = delete;
 
@@ -73,6 +75,14 @@ public:
     // The root signed record may be broadcast by any node. See §4.1.2 and §5.4.2.
     bool broadcastIdentityUpdate(const IdentityRecord& record, std::uint32_t now,
                                  OutgoingPacket& output);
+    // A new configuration advances and stores the administrator counter before
+    // sending. A retry keeps the counter but uses a new Packet ID. See §5.4.1.
+    bool broadcastStaticRoute(const std::uint16_t* path, std::uint8_t nodeCount,
+                              const std::uint8_t (&signingKey)[SIGNING_PRIVATE_KEY_SIZE],
+                              std::uint32_t now, OutgoingPacket& output);
+    bool retryStaticRoute(const OutgoingPacket& previous,
+                          const std::uint8_t (&signingKey)[SIGNING_PRIVATE_KEY_SIZE],
+                          std::uint32_t now, OutgoingPacket& output);
 
     // Output slots and plaintext storage belong to the caller. DATA payload
     // starts at plaintext[1] when deliverData is true. See §3.4 and §7.1.
@@ -105,6 +115,7 @@ private:
     IdentityStore* identities_;
     const std::uint8_t* rootPublicKey_;
     IdentityRecord* ownIdentity_;
+    StaticRouteState* staticRoutes_;
     std::uint8_t authoBytes_[MAX_PACKET_SIZE];
     std::size_t authoSize_;
     std::uint16_t authoPacketId_;
@@ -125,6 +136,7 @@ private:
     bool makePlain(MessageType type, std::uint16_t destinationId,
                    const std::uint8_t* body, std::size_t bodySize,
                    std::uint32_t now, OutgoingPacket& output);
+    bool applyStaticRoute(const Src& route, bool& installed);
 };
 
 } // namespace lmcp

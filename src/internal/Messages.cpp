@@ -115,6 +115,39 @@ bool readModi(const std::uint8_t* buffer, std::size_t size, Modi& message) {
     return readIdentityRecord(buffer, size, message.identity);
 }
 
+std::size_t srcBodySize(std::uint8_t nodeCount) {
+    return nodeCount >= 2 && nodeCount <= MAX_STATIC_ROUTE_NODES
+        ? SRC_FIXED_BODY_SIZE + 2 * static_cast<std::size_t>(nodeCount) : 0;
+}
+
+bool writeSrc(const Src& message, std::uint8_t* buffer, std::size_t size) {
+    const std::size_t length = srcBodySize(message.nodeCount);
+    if (buffer == nullptr || length == 0 || size < length) return false;
+    detail::writeUint32(buffer, message.configurationCounter);
+    if (!writeIdentityRecord(message.administrator, buffer + 4, IDENTITY_RECORD_SIZE)) return false;
+    buffer[4 + IDENTITY_RECORD_SIZE] = message.nodeCount;
+    for (std::size_t i = 0; i < message.nodeCount; ++i)
+        detail::writeUint16(buffer + 4 + IDENTITY_RECORD_SIZE + 1 + 2 * i, message.nodeIds[i]);
+    std::memcpy(buffer + length - SIGNATURE_SIZE, message.signature, SIGNATURE_SIZE);
+    return true;
+}
+
+bool readSrc(const std::uint8_t* buffer, std::size_t size, Src& message) {
+    if (buffer == nullptr || size < SRC_FIXED_BODY_SIZE + 4) return false;
+    const std::uint8_t count = buffer[4 + IDENTITY_RECORD_SIZE];
+    const std::size_t length = srcBodySize(count);
+    if (length == 0 || size != length) return false;
+    Src parsed{};
+    parsed.configurationCounter = detail::readUint32(buffer);
+    if (!readIdentityRecord(buffer + 4, IDENTITY_RECORD_SIZE, parsed.administrator)) return false;
+    parsed.nodeCount = count;
+    for (std::size_t i = 0; i < count; ++i)
+        parsed.nodeIds[i] = detail::readUint16(buffer + 4 + IDENTITY_RECORD_SIZE + 1 + 2 * i);
+    std::memcpy(parsed.signature, buffer + length - SIGNATURE_SIZE, SIGNATURE_SIZE);
+    message = parsed;
+    return true;
+}
+
 bool writePong(const Pong& message, std::uint8_t* buffer, std::size_t size) {
     if (buffer == nullptr || size < PONG_BODY_SIZE) return false;
     detail::writeUint16(buffer, message.pingPacketId);

@@ -123,6 +123,15 @@ function lmcp.dissector(buffer, pinfo, tree)
         return
     end
 
+    if kind == 0x0c then
+        local count = buffer(122, 1):uint()
+        local path = {}
+        for i = 0, count - 1 do
+            path[#path + 1] = string.format("0x%04x", buffer(123 + 2 * i, 2):uint())
+        end
+        pinfo.cols.info = info .. "  Route " .. table.concat(path, " -> ")
+    end
+
     if encrypted[kind] then
         local body_size = length - 31
         if body_size > 0 then item:add(f.encrypted_body, buffer(15, body_size)) end

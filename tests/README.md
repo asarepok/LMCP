@@ -10,6 +10,7 @@ Run the commands in this file from the LMCP project directory.
 - `security_test.cpp` tests key exchange, signatures, encryption, and counters.
 - `integration/authentication_test.cpp` tests the full peer-authentication exchange and session retry flow.
 - `integration/node_exchange_test.cpp` sends real LMCP packets between two `Node` instances. It checks authentication, encrypted data, acknowledgements, health checks, role updates, and packet limits.
+- `integration/static_routes_test.cpp` checks signed `SRC` packets, route installation, retries, failed links, role changes, saved counters, and the 255-byte limit.
 - `integration/ns3/` contains the simulated radio network used by the integration test.
 - `integration/fixtures/` creates packet and authentication demonstration data using the LMCP library.
 - `integration/ns3/live_routing/` runs three live LMCP node instances over simulated radios. Its secure mode also authenticates A and C and sends encrypted data through B.
@@ -39,6 +40,7 @@ The authentication exchange integration test can also be run directly:
 ```sh
 ./build/authentication_integration_test
 ./build/node_exchange_integration_test
+./build/static_routes_integration_test
 ```
 
 ## Live simulation in Wireshark
@@ -107,6 +109,17 @@ python3 tests/integration/run_scenario.py secure
 
 Three LMCP `Node` instances run at A, B, and C. A discovers a route to C, then A and C authenticate through B. A sends encrypted `DATA` to C, and C sends a protected delivery `ACK` back. The scenario prints `PASS` only if C receives the application bytes and A receives that `ACK`. B forwards the encrypted packet without decrypting it.
 
+## Static routes and health check in Wireshark
+
+Keep the same capture open and run:
+
+```sh
+cmake --build build --target lmcp
+python3 tests/integration/run_scenario.py static
+```
+
+A is an administrator-enabled node in this scenario. It broadcasts one signed `SRC` listing A → B → C. That packet installs routes to both ends of the path, including C's route back to A. The terminal prints each route installed by the real `Node` instances. Wireshark shows the `SRC` path in the Info column. After installation, A and C authenticate, A sends a protected `PING`, and C sends a protected `PONG` back through B. The scenario prints `PASS` only if A receives the matching `PONG` and both directions used the static routes. No `RREQ` is sent.
+
 ## Check the Wireshark tools
 
 With the packet generator built, run:
@@ -116,4 +129,4 @@ python3 tests/integration/wireshark/test_dissector.py
 python3 tests/integration/test_integration.py
 ```
 
-The first command checks the Lua plugin with sample packets. The second starts a temporary capture and runs the packet demonstrations plus live routing and secure scenarios through it. Both require TShark and accept `--tshark /path/to/tshark` if it is installed elsewhere. The live test uses a local socket and writes four capture files under `.deps/ns-3`.
+The first command checks the Lua plugin with sample packets. The second starts a temporary capture and runs the packet demonstrations plus live routing, secure, and static scenarios through it. Both require TShark and accept `--tshark /path/to/tshark` if it is installed elsewhere. The live test uses a local socket and writes four capture files under `.deps/ns-3`.

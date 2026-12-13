@@ -33,12 +33,46 @@ bool cReceivedRequest = false;
 bool aReceivedReply = false;
 bool cHeardA = false;
 bool secureMode = false;
+bool staticMode = false;
 bool aAuthenticated = false;
 bool cAuthenticated = false;
 bool cReceivedData = false;
 bool aGotDeliveryAck = false;
 bool relayForwardedData = false;
 bool sendFailed = false;
+bool cReceivedPing = false;
+bool aGotPong = false;
+bool bForwardedPing = false;
+bool bForwardedPong = false;
+std::uint8_t (*administratorKey)[lmcp::SIGNING_PRIVATE_KEY_SIZE] = nullptr;
+
+struct StoredStatic {
+    lmcp::StaticCounterRecord records[4]{};
+    std::uint32_t ownCounter = 0;
+};
+
+bool saveStatic(void* context, std::uint16_t administrator, std::uint16_t source,
+                std::uint16_t destination, std::uint32_t counter) {
+    auto& stored = *static_cast<StoredStatic*>(context);
+    if (source == 0 && destination == 0) {
+        stored.ownCounter = counter;
+        return true;
+    }
+    for (auto& entry : stored.records) {
+        if (entry.valid && entry.administratorId == administrator &&
+            entry.sourceId == source && entry.destinationId == destination) {
+            entry.counter = counter;
+            return true;
+        }
+    }
+    for (auto& entry : stored.records) {
+        if (!entry.valid) {
+            entry = {administrator, source, destination, counter, true};
+            return true;
+        }
+    }
+    return false;
+}
 
 bool randomBytes(void* context, std::uint8_t* output, std::size_t size) {
     auto& next = *static_cast<std::uint8_t*>(context);
@@ -95,11 +129,44 @@ void beginAuthentication() {
     transmit(0, {packet.bytes, packet.bytes + packet.size});
 }
 
+void printStaticRoute(unsigned node, std::uint16_t destination) {
+    const auto* entry = nodes[node]->routes().find(destination, lmcp::RouteType::Static);
+    if (entry == nullptr) return;
+    std::cout << "ROUTE_INSTALL " << char('A' + node) << ": "
+              << char('A' + entry->destinationId - 1) << " via "
+              << char('A' + entry->nextHopId - 1) << ", "
+              << unsigned(entry->hopCount)
+              << (entry->hopCount == 1 ? " hop\n" : " hops\n");
+}
+
+void installStaticRoute() {
+    const std::uint16_t path[] = {1, 2, 3};
+    lmcp::OutgoingPacket packet{};
+    const auto now = static_cast<std::uint32_t>(Simulator::Now().GetMilliSeconds());
+    if (administratorKey == nullptr ||
+        !nodes[0]->broadcastStaticRoute(path, 3, *administratorKey, now, packet)) {
+        sendFailed = true;
+        return;
+    }
+    printStaticRoute(0, 3);
+    transmit(0, {packet.bytes, packet.bytes + packet.size});
+}
+
 void sendApplicationData() {
     const std::uint8_t telemetry[] = {0x42, 0x10, 0x20};
     lmcp::OutgoingPacket packet{};
     const auto now = static_cast<std::uint32_t>(Simulator::Now().GetMilliSeconds());
     if (!nodes[0]->sendData(3, telemetry, sizeof(telemetry), true, true, now, packet)) {
+        sendFailed = true;
+        return;
+    }
+    transmit(0, {packet.bytes, packet.bytes + packet.size});
+}
+
+void sendHealthCheck() {
+    lmcp::OutgoingPacket packet{};
+    const auto now = static_cast<std::uint32_t>(Simulator::Now().GetMilliSeconds());
+    if (!nodes[0]->sendPing(3, now, packet)) {
         sendFailed = true;
         return;
     }
@@ -133,11 +200,20 @@ void onReceive(unsigned destination, Ptr<const Packet> packet) {
     }
     if (destination == 2 && result.hopAcknowledged) cAcked = true;
     if (destination == 1 && result.hopAcknowledged) bAcked = true;
-    if (secureMode) {
+    if (staticMode && result.staticRouteInstalled) {
+        lmcp::Src route{};
+        if (lmcp::readSrc(bytes.data() + lmcp::HEADER_SIZE,
+                          bytes.size() - lmcp::HEADER_SIZE, route)) {
+            printStaticRoute(destination, route.nodeIds[0]);
+            printStaticRoute(destination, route.nodeIds[route.nodeCount - 1]);
+        }
+    }
+    if (secureMode || staticMode) {
         if (destination == 2 && result.sessionEstablished) cAuthenticated = true;
         if (destination == 0 && result.sessionEstablished && !aAuthenticated) {
             aAuthenticated = true;
-            Simulator::Schedule(Seconds(1), &sendApplicationData);
+            if (staticMode) Simulator::Schedule(Seconds(1), &sendHealthCheck);
+            else Simulator::Schedule(Seconds(1), &sendApplicationData);
         }
         if (destination == 2 && result.deliverData && result.dataSize == 3 &&
             plaintext[1] == 0x42 && plaintext[2] == 0x10 && plaintext[3] == 0x20)
@@ -145,6 +221,15 @@ void onReceive(unsigned destination, Ptr<const Packet> packet) {
         if (destination == 0 && result.deliveryAcknowledged) aGotDeliveryAck = true;
         if (destination == 1 && header.messageType == static_cast<uint8_t>(lmcp::MessageType::DATA) &&
             result.outgoingCount == 2) relayForwardedData = true;
+        if (staticMode) {
+            if (destination == 2 && header.messageType == static_cast<uint8_t>(lmcp::MessageType::PING) &&
+                result.check == lmcp::ProcessResult::Accepted) cReceivedPing = true;
+            if (destination == 0 && result.pongReceived) aGotPong = true;
+            if (destination == 1 && header.messageType == static_cast<uint8_t>(lmcp::MessageType::PING) &&
+                result.outgoingCount == 2) bForwardedPing = true;
+            if (destination == 1 && header.messageType == static_cast<uint8_t>(lmcp::MessageType::PONG) &&
+                result.outgoingCount == 2) bForwardedPong = true;
+        }
     }
     for (unsigned i = 0; i < result.outgoingCount; ++i) {
         std::vector<uint8_t> outgoing(outputs[i].bytes, outputs[i].bytes + outputs[i].size);
@@ -157,42 +242,54 @@ void onReceive(unsigned destination, Ptr<const Packet> packet) {
 int main(int argc, char** argv) {
     CommandLine command(__FILE__);
     command.AddValue("secure", "Run authentication and encrypted DATA after route discovery", secureMode);
+    command.AddValue("static", "Install static routes and send PING/PONG through the relay", staticMode);
     command.Parse(argc, argv);
     lmcp::RouteEntry aRoutes[3]{}, bRoutes[3]{}, cRoutes[3]{};
     lmcp::DuplicateRecord aSeen[12]{}, bSeen[12]{}, cSeen[12]{};
     std::uint32_t aStored = 0, bStored = 0, cStored = 4;
-    std::uint8_t rootSeed[32]{}, aSeed[32]{}, cSeed[32]{};
-    rootSeed[0] = 1; aSeed[0] = 2; cSeed[0] = 3;
+    std::uint8_t rootSeed[32]{}, aSeed[32]{}, bSeed[32]{}, cSeed[32]{};
+    rootSeed[0] = 1; aSeed[0] = 2; bSeed[0] = 4; cSeed[0] = 3;
     std::uint8_t rootPrivate[64]{}, rootPublic[32]{}, aPrivate[64]{}, aPublic[32]{};
-    std::uint8_t cPrivate[64]{}, cPublic[32]{};
+    std::uint8_t bPrivate[64]{}, bPublic[32]{}, cPrivate[64]{}, cPublic[32]{};
     crypto_ed25519_key_pair(rootPrivate, rootPublic, rootSeed);
     crypto_ed25519_key_pair(aPrivate, aPublic, aSeed);
+    crypto_ed25519_key_pair(bPrivate, bPublic, bSeed);
     crypto_ed25519_key_pair(cPrivate, cPublic, cSeed);
-    lmcp::IdentityRecord aRecord{}, cRecord{};
-    aRecord.networkId = cRecord.networkId = 0x1234;
-    aRecord.nodeId = 1; cRecord.nodeId = 3;
-    aRecord.roles = cRecord.roles = 4;
-    aRecord.recordVersion = cRecord.recordVersion = 1;
+    lmcp::IdentityRecord aRecord{}, bRecord{}, cRecord{};
+    aRecord.networkId = bRecord.networkId = cRecord.networkId = 0x1234;
+    aRecord.nodeId = 1; bRecord.nodeId = 2; cRecord.nodeId = 3;
+    aRecord.roles = staticMode ? 6 : 4;
+    bRecord.roles = 1; cRecord.roles = 4;
+    aRecord.recordVersion = bRecord.recordVersion = cRecord.recordVersion = 1;
     std::copy(aPublic, aPublic + 32, aRecord.publicSigningKey);
+    std::copy(bPublic, bPublic + 32, bRecord.publicSigningKey);
     std::copy(cPublic, cPublic + 32, cRecord.publicSigningKey);
     signRecord(aRecord, rootPrivate);
+    signRecord(bRecord, rootPrivate);
     signRecord(cRecord, rootPrivate);
+    administratorKey = &aPrivate;
     std::uint8_t aRandomByte = 1, cRandomByte = 91;
     lmcp::RandomSource aRandom(randomBytes, &aRandomByte), cRandom(randomBytes, &cRandomByte);
-    lmcp::KnownIdentity aKnown[2]{}, cKnown[2]{};
-    lmcp::IdentityStore aStore(aKnown, 2), cStore(cKnown, 2);
+    lmcp::KnownIdentity aKnown[2]{}, bKnown[2]{}, cKnown[2]{};
+    lmcp::IdentityStore aStore(aKnown, 2), bStore(bKnown, 2), cStore(cKnown, 2);
     lmcp::AuthenticationAttempt aAuth(aRecord, aPrivate, rootPublic, aRandom, aStore);
     lmcp::AuthenticationAttempt cAuth(cRecord, cPrivate, rootPublic, cRandom, cStore);
     std::uint8_t aWindow[4]{}, cWindow[4]{};
     lmcp::Session aSession(aWindow, sizeof(aWindow)), cSession(cWindow, sizeof(cWindow));
+    StoredStatic aSaved{}, bSaved{}, cSaved{};
+    lmcp::StaticCounterRecord aCounters[4]{}, bCounters[4]{}, cCounters[4]{};
+    lmcp::StaticRouteState aStatic(aCounters, 4, 0, saveStatic, &aSaved);
+    lmcp::StaticRouteState bStatic(bCounters, 4, 0, saveStatic, &bSaved);
+    lmcp::StaticRouteState cStatic(cCounters, 4, 0, saveStatic, &cSaved);
     lmcp::Node a(1, 0x1234, false, 2, aRoutes, 3, aSeen, 12, 10000, aStored,
                  saveSequence, &aStored, &aSession, nullptr, nullptr, &aAuth,
-                 &aStore, rootPublic, &aRecord);
+                 &aStore, rootPublic, &aRecord, staticMode ? &aStatic : nullptr);
     lmcp::Node b(2, 0x1234, true, 2, bRoutes, 3, bSeen, 12, 10000, bStored,
-                 saveSequence, &bStored);
+                 saveSequence, &bStored, nullptr, nullptr, nullptr, nullptr,
+                 &bStore, rootPublic, &bRecord, staticMode ? &bStatic : nullptr);
     lmcp::Node c(3, 0x1234, false, 2, cRoutes, 3, cSeen, 12, 10000, cStored,
                  saveSequence, &cStored, &cSession, nullptr, nullptr, &cAuth,
-                 &cStore, rootPublic, &cRecord);
+                 &cStore, rootPublic, &cRecord, staticMode ? &cStatic : nullptr);
     if (!a.start(0, 0) || !b.start(0, 0) || !c.start(0, 0)) return 1;
     nodes = {&a, &b, &c};
 
@@ -218,12 +315,17 @@ int main(int argc, char** argv) {
     tx.implicitHeader = false;
     tx.crcEnabled = true;
 
-    lmcp::OutgoingPacket request{};
-    if (!a.requestRoute(3, 2, 0, request)) return 1;
-    std::vector<uint8_t> first(request.bytes, request.bytes + request.size);
-    Simulator::Schedule(Seconds(1), &transmit, 0u, first);
-    if (secureMode) Simulator::Schedule(Seconds(8), &beginAuthentication);
-    Simulator::Stop(Seconds(secureMode ? 30 : 8));
+    if (staticMode) {
+        Simulator::Schedule(Seconds(1), &installStaticRoute);
+        Simulator::Schedule(Seconds(8), &beginAuthentication);
+    } else {
+        lmcp::OutgoingPacket request{};
+        if (!a.requestRoute(3, 2, 0, request)) return 1;
+        std::vector<uint8_t> first(request.bytes, request.bytes + request.size);
+        Simulator::Schedule(Seconds(1), &transmit, 0u, first);
+        if (secureMode) Simulator::Schedule(Seconds(8), &beginAuthentication);
+    }
+    Simulator::Stop(Seconds(secureMode || staticMode ? 30 : 8));
     Simulator::Run();
     Simulator::Destroy();
 
@@ -233,12 +335,25 @@ int main(int argc, char** argv) {
         b.routes().select(3) != nullptr && b.routes().select(3)->nextHopId == 3 &&
         b.routes().select(1) != nullptr && b.routes().select(1)->nextHopId == 1 &&
         c.routes().select(1) != nullptr && c.routes().select(1)->nextHopId == 2;
-    const bool passed = routed && (!secureMode ||
+    const auto* aToC = a.routes().find(3, lmcp::RouteType::Static);
+    const auto* bToC = b.routes().find(3, lmcp::RouteType::Static);
+    const auto* bToA = b.routes().find(1, lmcp::RouteType::Static);
+    const auto* cToA = c.routes().find(1, lmcp::RouteType::Static);
+    const bool staticPassed = !cHeardA && !cReceivedRequest &&
+        aToC != nullptr && aToC->nextHopId == 2 && aToC->hopCount == 2 &&
+        bToC != nullptr && bToC->nextHopId == 3 &&
+        bToA != nullptr && bToA->nextHopId == 1 &&
+        cToA != nullptr && cToA->nextHopId == 2 && cToA->hopCount == 2 &&
+        aSaved.ownCounter == 1 && aAuthenticated && cAuthenticated &&
+        cReceivedPing && aGotPong && bForwardedPing && bForwardedPong && !sendFailed;
+    const bool passed = staticMode ? staticPassed : routed && (!secureMode ||
         (aAuthenticated && cAuthenticated && relayForwardedData && cReceivedData &&
          aGotDeliveryAck && !sendFailed));
-    std::cout << (passed ? (secureMode ? "PASS: live LMCP authentication and DATA crossed A -> B -> C\n"
-                                      : "PASS: live LMCP nodes discovered A -> B -> C\n")
-                         : (secureMode ? "FAIL: live LMCP secure exchange did not complete\n"
-                                       : "FAIL: live route discovery did not complete\n"));
+    std::cout << (passed ? (staticMode ? "PASS: static routes carried PING and PONG across A -> B -> C\n"
+                        : secureMode ? "PASS: live LMCP authentication and DATA crossed A -> B -> C\n"
+                                     : "PASS: live LMCP nodes discovered A -> B -> C\n")
+                         : (staticMode ? "FAIL: static routes or PING/PONG did not complete\n"
+                         : secureMode ? "FAIL: live LMCP secure exchange did not complete\n"
+                                      : "FAIL: live route discovery did not complete\n"));
     return passed ? 0 : 1;
 }

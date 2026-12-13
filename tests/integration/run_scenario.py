@@ -38,7 +38,7 @@ def stream_fixture_events(fixture, marker, name):
     print(f"{name} scenario sent {len(events)} packet events")
 
 
-def run_live_scenario(secure=False):
+def run_live_scenario(secure=False, static=False):
     if not (ROOT / "build" / "liblmcp.a").is_file():
         raise RuntimeError("Build the library first: cmake --build build --target lmcp")
     if not (NS3 / "ns3").is_file():
@@ -52,7 +52,8 @@ def run_live_scenario(secure=False):
             raise RuntimeError("Start the LMCP ns-3 simulation capture in Wireshark first") from error
         shutil.copytree(source, target, dirs_exist_ok=True)
         process = subprocess.Popen(
-            [str(NS3 / "ns3"), "run", "live_routing --secure=1" if secure else "live_routing"],
+            [str(NS3 / "ns3"), "run", "live_routing --static=1" if static else
+             "live_routing --secure=1" if secure else "live_routing"],
             cwd=NS3, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, bufsize=1,
         )
@@ -66,7 +67,8 @@ def run_live_scenario(secure=False):
                     print(line, end="", flush=True)
             result = process.wait()
             if result == 0:
-                print(f"{'Secure' if secure else 'Routing'} scenario delivered {count} radio events")
+                name = "Static" if static else "Secure" if secure else "Routing"
+                print(f"{name} scenario delivered {count} radio events")
             return result
         finally:
             if process.poll() is None:
@@ -76,7 +78,7 @@ def run_live_scenario(secure=False):
 
 def main():
     parser = argparse.ArgumentParser(description="Run one LMCP integration scenario")
-    parser.add_argument("scenario", nargs="?", choices=("rreq", "data", "authentication", "routing", "secure"), default=None)
+    parser.add_argument("scenario", nargs="?", choices=("rreq", "data", "authentication", "routing", "secure", "static"), default=None)
     parser.add_argument("--packet", choices=("rreq", "data"), help=argparse.SUPPRESS)
     parser.add_argument("--fixture", type=Path, default=ROOT / "build" / "lmcp_packet_fixture")
     args = parser.parse_args()
@@ -84,8 +86,8 @@ def main():
     if scenario == "authentication":
         stream_fixture_events(AUTH_FIXTURE, "AUTH_EVENT", "Authentication")
         return 0
-    if scenario in ("routing", "secure"):
-        return run_live_scenario(secure=scenario == "secure")
+    if scenario in ("routing", "secure", "static"):
+        return run_live_scenario(secure=scenario == "secure", static=scenario == "static")
     source = ROOT / "tests" / "integration" / "ns3" / "direct_lora.cc"
     target = NS3 / "scratch" / "direct_lora.cc"
     fixture = args.fixture.resolve()

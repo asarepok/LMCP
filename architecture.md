@@ -479,7 +479,7 @@ The administrator creates the **Administrator's signature** field using its priv
 
 Before installing the entry, the receiving node MUST verify the root's signature on the administrator's identity record, reject the record if it is older than the newest valid record it knows for that administrator, check that the record grants the Administrator role, confirm that the record's Network ID and Node ID match the common header's Network ID and Source ID, and verify the Administrator's signature.
 
-The Configuration counter increases for every new route configuration sent by an administrator-enabled node. The administrator MUST retain its counter across restarts and MUST NOT reuse a counter value. A node installing an entry MUST remember across restarts the highest verified counter it has accepted from that administrator for that route. A route is identified by the source and destination IDs in its route list. The node MUST NOT install a configuration with the same or a lower counter for that route. A new broadcast attempt for the same configuration keeps its counter.
+The Configuration counter increases for every new route configuration sent by an administrator-enabled node. The administrator MUST retain its counter across restarts and MUST NOT reuse a counter value. A node installing entries MUST remember across restarts the highest verified counter it has accepted from that administrator for that path. The first and last IDs identify the path as one pair, regardless of which ID appears first. The node MUST NOT install a configuration with the same or a lower counter for that pair. A new broadcast attempt for the same configuration keeps its counter.
 
 An `SRC` can arrive late or be missed. A node that has not received a newer configuration for a route may still accept an older, validly signed `SRC` for that route.
 
@@ -560,11 +560,17 @@ A [static route](#62-static-routes) is configured by an administrator-enabled no
 
 Static routing is optional. It allows an administrator to choose a path instead of relying on a discovered route. Nodes MUST support dynamic routing whether or not they support static routing, so the network can operate without static routes.
 
-To configure a static path, an administrator-enabled node broadcasts one [SRC](#541-src) containing the complete path. Each node on the path uses the list to install its next-hop entry: the destination is the last node in the list, and the next hop is the node immediately after it. The hop count is the number of hops from that node to the destination. The destination does not need an entry to itself.
+To configure a static path, an administrator-enabled node broadcasts one [SRC](#541-src) containing the complete path. That one packet installs routes in both directions between the first and last nodes in the list:
+
+- The first node installs a route to the last node through the second node.
+- The last node installs a route to the first node through the node before it.
+- Each intermediate node installs two routes: one to the last node through the next node in the list, and one to the first node through the previous node in the list.
+
+For each entry, the hop count is the number of links from that node to the entry's destination. A node MUST install all entries that this `SRC` gives it, or none of them. If it cannot store every required entry, it reports the installation failure locally and still forwards the valid `SRC` when the Hop limit allows. A node does not install an entry to itself.
 
 Every intermediate node on a static path MUST have the Relay role.
 
-If a static route fails during unicast, the node removes it from its routing table and reports the failure to its local application. It uses an available dynamic route or starts [dynamic route discovery](#63-dynamic-route-discovery). An administrator-enabled node can broadcast an alternative static route. The removed static route must be added again if it is to be used again. See [Next-Hop Failure](#64-next-hop-failure) for how a node detects the failure.
+If a static route fails during unicast, the node removes that entry from its routing table and reports the failure to its local application. The entry for the other direction can remain. The node uses an available dynamic route or starts [dynamic route discovery](#63-dynamic-route-discovery). An administrator-enabled node can broadcast an alternative static route. The removed entry must be added again if it is to be used again. See [Next-Hop Failure](#64-next-hop-failure) for how a node detects the failure.
 
 ### 6.3 Dynamic Route Discovery
 

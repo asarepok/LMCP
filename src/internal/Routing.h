@@ -31,6 +31,13 @@ public:
                        std::uint8_t hopCount, std::uint32_t sequenceNumber);
     bool installStatic(std::uint16_t destinationId, std::uint16_t nextHopId,
                        std::uint8_t hopCount);
+    bool canInstallStatic(std::uint16_t destinationId) const;
+    // An intermediate node receives both directions from one SRC. See §6.2.
+    bool canInstallStaticPair(std::uint16_t firstDestination,
+                              std::uint16_t lastDestination) const;
+    bool installStaticPair(std::uint16_t firstDestination, std::uint16_t firstNextHop,
+                           std::uint8_t firstHopCount, std::uint16_t lastDestination,
+                           std::uint16_t lastNextHop, std::uint8_t lastHopCount);
     // Remove only the failed route; another route to the same destination remains.
     bool remove(std::uint16_t destinationId, RouteType type);
     // Call after the selected next hop has exhausted its HACK attempts. A
@@ -43,6 +50,47 @@ private:
     RouteEntry* findMutable(std::uint16_t destinationId, RouteType type);
     RouteEntry* freeEntry();
 };
+
+// The caller loads these records before constructing StaticRouteState and
+// stores each accepted value across reboot. See architecture.md §5.4.1.
+struct StaticCounterRecord {
+    std::uint16_t administratorId;
+    std::uint16_t sourceId;
+    std::uint16_t destinationId;
+    std::uint32_t counter;
+    bool valid;
+};
+
+using SaveStaticCounter = bool (*)(void* context, std::uint16_t administratorId,
+                                  std::uint16_t sourceId, std::uint16_t destinationId,
+                                  std::uint32_t counter);
+
+enum class StaticCounterResult : std::uint8_t { New, Old, Full, StorageFailed };
+
+class StaticRouteState {
+public:
+    StaticRouteState(StaticCounterRecord* records, std::size_t capacity,
+                     std::uint32_t ownCounter, SaveStaticCounter save, void* context);
+    // The caller saves its own broadcast counter with source/destination set to 0.
+    bool advanceOwn(std::uint16_t administratorId, std::uint32_t& counter);
+    StaticCounterResult accept(std::uint16_t administratorId, std::uint16_t sourceId,
+                               std::uint16_t destinationId, std::uint32_t counter);
+    std::uint32_t ownCounter() const;
+private:
+    StaticCounterRecord* records_;
+    std::size_t capacity_;
+    std::uint32_t ownCounter_;
+    SaveStaticCounter save_;
+    void* context_;
+};
+
+// The signature covers the immutable header fields and SRC body except its
+// signature, in the order specified by architecture.md §5.4.1.
+bool signSrcPacket(std::uint8_t* packet, std::size_t size,
+                   const std::uint8_t (&privateKey)[SIGNING_PRIVATE_KEY_SIZE]);
+bool verifySrcPacket(const std::uint8_t* packet, std::size_t size,
+                     std::uint16_t networkId, const std::uint8_t* rootPublicKey,
+                     IdentityStore& identities, Src& body);
 
 // The application persists the value after a successful advance and supplies
 // that value after reboot. Never wraps. See architecture.md §6.3.

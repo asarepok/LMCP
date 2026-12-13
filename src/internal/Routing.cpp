@@ -1,4 +1,6 @@
 #include "Routing.h"
+#include "ByteOrder.h"
+#include "monocypher/monocypher-ed25519.h"
 
 #include <cstring>
 #include <limits>
@@ -56,6 +58,163 @@ bool RoutingTable::installStatic(std::uint16_t destinationId, std::uint16_t next
     if (entry == nullptr) entry = freeEntry();
     if (entry == nullptr) return false;
     *entry = {destinationId, nextHopId, hopCount, 0, RouteType::Static, true};
+    return true;
+}
+
+bool RoutingTable::canInstallStatic(std::uint16_t destinationId) const {
+    if (destinationId == 0xffff) return false;
+    if (find(destinationId, RouteType::Static) != nullptr) return true;
+    for (std::size_t i = 0; i < capacity_; ++i)
+        if (!entries_[i].valid) return true;
+    return false;
+}
+
+bool RoutingTable::canInstallStaticPair(std::uint16_t firstDestination,
+                                        std::uint16_t lastDestination) const {
+    if (firstDestination == 0xffff || lastDestination == 0xffff ||
+        firstDestination == lastDestination) return false;
+    std::size_t freeCount = 0;
+    for (std::size_t i = 0; i < capacity_; ++i)
+        if (!entries_[i].valid) ++freeCount;
+    const std::size_t needed =
+        (find(firstDestination, RouteType::Static) == nullptr ? 1 : 0) +
+        (find(lastDestination, RouteType::Static) == nullptr ? 1 : 0);
+    return freeCount >= needed;
+}
+
+bool RoutingTable::installStaticPair(std::uint16_t firstDestination,
+                                     std::uint16_t firstNextHop, std::uint8_t firstHopCount,
+                                     std::uint16_t lastDestination,
+                                     std::uint16_t lastNextHop, std::uint8_t lastHopCount) {
+    if (!canInstallStaticPair(firstDestination, lastDestination) ||
+        firstNextHop == 0xffff || lastNextHop == 0xffff ||
+        firstHopCount == 0 || lastHopCount == 0) return false;
+    RouteEntry* first = findMutable(firstDestination, RouteType::Static);
+    RouteEntry* last = findMutable(lastDestination, RouteType::Static);
+    for (std::size_t i = 0; i < capacity_; ++i) {
+        if (entries_[i].valid) continue;
+        if (first == nullptr) first = &entries_[i];
+        else if (last == nullptr && &entries_[i] != first) last = &entries_[i];
+    }
+    if (first == nullptr || last == nullptr) return false;
+    *first = {firstDestination, firstNextHop, firstHopCount, 0, RouteType::Static, true};
+    *last = {lastDestination, lastNextHop, lastHopCount, 0, RouteType::Static, true};
+    return true;
+}
+
+StaticRouteState::StaticRouteState(StaticCounterRecord* records, std::size_t capacity,
+                                   std::uint32_t ownCounter, SaveStaticCounter save, void* context)
+    : records_(records), capacity_(records == nullptr ? 0 : capacity), ownCounter_(ownCounter),
+      save_(save), context_(context) {}
+
+bool StaticRouteState::advanceOwn(std::uint16_t administratorId, std::uint32_t& counter) {
+    if (save_ == nullptr || ownCounter_ == std::numeric_limits<std::uint32_t>::max()) return false;
+    const auto next = ownCounter_ + 1;
+    if (!save_(context_, administratorId, 0, 0, next)) return false;
+    ownCounter_ = next;
+    counter = next;
+    return true;
+}
+
+StaticCounterResult StaticRouteState::accept(std::uint16_t administratorId, std::uint16_t sourceId,
+                                             std::uint16_t destinationId, std::uint32_t counter) {
+    if (counter == 0 || save_ == nullptr) return StaticCounterResult::StorageFailed;
+    if (sourceId > destinationId) {
+        const auto first = sourceId;
+        sourceId = destinationId;
+        destinationId = first;
+    }
+    StaticCounterRecord* entry = nullptr;
+    StaticCounterRecord* free = nullptr;
+    for (std::size_t i = 0; i < capacity_; ++i) {
+        auto& record = records_[i];
+        if (record.valid && record.administratorId == administratorId &&
+            record.sourceId == sourceId && record.destinationId == destinationId) {
+            entry = &record;
+            break;
+        }
+        if (!record.valid && free == nullptr) free = &record;
+    }
+    if (entry != nullptr && counter <= entry->counter) return StaticCounterResult::Old;
+    if (entry == nullptr) entry = free;
+    if (entry == nullptr) return StaticCounterResult::Full;
+    if (!save_(context_, administratorId, sourceId, destinationId, counter))
+        return StaticCounterResult::StorageFailed;
+    *entry = {administratorId, sourceId, destinationId, counter, true};
+    return StaticCounterResult::New;
+}
+
+std::uint32_t StaticRouteState::ownCounter() const { return ownCounter_; }
+
+namespace {
+constexpr std::size_t maxSrcSignedSize = 10 + SRC_FIXED_BODY_SIZE - SIGNATURE_SIZE +
+                                         2 * MAX_STATIC_ROUTE_NODES;
+
+bool srcSignedBytes(const std::uint8_t* packet, std::size_t size,
+                    std::uint8_t (&signedBytes)[maxSrcSignedSize], std::size_t& signedSize) {
+    if (packet == nullptr || size < HEADER_SIZE + srcBodySize(2) || size > MAX_PACKET_SIZE) return false;
+    PacketHeader header{};
+    Src body{};
+    if (!readHeader(packet, size, header) ||
+        header.version != PROTOCOL_VERSION ||
+        header.messageType != static_cast<std::uint8_t>(MessageType::SRC) ||
+        header.destinationId != 0xffff || header.nextHopId != 0xffff ||
+        !readSrc(packet + HEADER_SIZE, size - HEADER_SIZE, body)) return false;
+    signedBytes[0] = header.version;
+    signedBytes[1] = header.messageType;
+    detail::writeUint16(signedBytes + 2, header.networkId);
+    detail::writeUint16(signedBytes + 4, header.sourceId);
+    detail::writeUint16(signedBytes + 6, header.destinationId);
+    detail::writeUint16(signedBytes + 8, header.packetId);
+    signedSize = 10 + size - HEADER_SIZE - SIGNATURE_SIZE;
+    std::memcpy(signedBytes + 10, packet + HEADER_SIZE, size - HEADER_SIZE - SIGNATURE_SIZE);
+    return true;
+}
+
+bool validSrcPath(const Src& body) {
+    if (body.configurationCounter == 0 || srcBodySize(body.nodeCount) == 0) return false;
+    for (std::size_t i = 0; i < body.nodeCount; ++i) {
+        if (body.nodeIds[i] == 0xffff) return false;
+        for (std::size_t j = 0; j < i; ++j)
+            if (body.nodeIds[i] == body.nodeIds[j]) return false;
+    }
+    return true;
+}
+} // namespace
+
+bool signSrcPacket(std::uint8_t* packet, std::size_t size,
+                   const std::uint8_t (&privateKey)[SIGNING_PRIVATE_KEY_SIZE]) {
+    std::uint8_t signedBytes[maxSrcSignedSize]{};
+    std::size_t signedSize = 0;
+    if (!srcSignedBytes(packet, size, signedBytes, signedSize)) return false;
+    crypto_ed25519_sign(packet + size - SIGNATURE_SIZE, privateKey, signedBytes, signedSize);
+    return true;
+}
+
+bool verifySrcPacket(const std::uint8_t* packet, std::size_t size,
+                     std::uint16_t networkId, const std::uint8_t* rootPublicKey,
+                     IdentityStore& identities, Src& body) {
+    if (rootPublicKey == nullptr) return false;
+    PacketHeader header{};
+    if (checkPacketFormat(packet, size, networkId, header) != PacketFormatResult::Ok ||
+        header.messageType != static_cast<std::uint8_t>(MessageType::SRC)) return false;
+    Src parsed{};
+    if (!readSrc(packet + HEADER_SIZE, size - HEADER_SIZE, parsed) || !validSrcPath(parsed) ||
+        parsed.administrator.nodeId != header.sourceId ||
+        (parsed.administrator.roles & 2) == 0 ||
+        !verifyPeerIdentity(parsed.administrator, rootPublicKey, networkId, header.sourceId)) return false;
+    const auto known = identities.find(header.sourceId);
+    if (known != nullptr && (parsed.administrator.recordVersion < known->recordVersion ||
+        (parsed.administrator.recordVersion == known->recordVersion &&
+         parsed.administrator.roles != known->roles))) return false;
+    std::uint8_t signedBytes[maxSrcSignedSize]{};
+    std::size_t signedSize = 0;
+    if (!srcSignedBytes(packet, size, signedBytes, signedSize) ||
+        crypto_ed25519_check(parsed.signature, parsed.administrator.publicSigningKey,
+                             signedBytes, signedSize) != 0) return false;
+    if (identities.accept(parsed.administrator, rootPublicKey, networkId, header.sourceId) !=
+        IdentityResult::Accepted) return false;
+    body = parsed;
     return true;
 }
 

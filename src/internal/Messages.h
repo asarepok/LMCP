@@ -15,6 +15,8 @@ constexpr std::size_t RREP_BODY_SIZE = 5;
 constexpr std::size_t ACK_BODY_SIZE = 2;
 constexpr std::size_t HACK_BODY_SIZE = 4;
 constexpr std::size_t MODI_BODY_SIZE = IDENTITY_RECORD_SIZE;
+constexpr std::size_t MAX_STATIC_ROUTE_NODES = 34;
+constexpr std::size_t SRC_FIXED_BODY_SIZE = 4 + IDENTITY_RECORD_SIZE + 1 + SIGNATURE_SIZE;
 constexpr std::size_t PING_BODY_SIZE = 0;
 constexpr std::size_t PONG_BODY_SIZE = 2;
 constexpr std::size_t MAX_APPLICATION_DATA_SIZE = 223;
@@ -63,6 +65,19 @@ struct Hack {
 struct Modi {
     IdentityRecord identity;
 };
+
+// SRC carries one complete static path. See architecture.md §5.4.1.
+struct Src {
+    std::uint32_t configurationCounter;
+    IdentityRecord administrator;
+    std::uint8_t nodeCount;
+    std::uint16_t nodeIds[MAX_STATIC_ROUTE_NODES];
+    std::uint8_t signature[SIGNATURE_SIZE];
+};
+
+std::size_t srcBodySize(std::uint8_t nodeCount);
+bool writeSrc(const Src& message, std::uint8_t* buffer, std::size_t size);
+bool readSrc(const std::uint8_t* buffer, std::size_t size, Src& message);
 
 // PING has no body; PONG identifies its PING. See architecture.md §5.5.
 struct Pong {
