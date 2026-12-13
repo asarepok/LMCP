@@ -1,4 +1,5 @@
 #include "LMCP.h"
+#include "internal/monocypher/monocypher-ed25519.h"
 #include "unity.h"
 
 #include <cstdint>
@@ -41,13 +42,38 @@ bool loadSequenceFile(const char* path, std::uint32_t& value) {
     return input.peek() == std::char_traits<char>::eof();
 }
 
+struct SignedIdentity {
+    std::uint8_t rootPrivate[64]{}, rootPublic[32]{};
+    lmcp::IdentityRecord record{};
+
+    explicit SignedIdentity(std::uint16_t nodeId, std::uint8_t roles = 1) {
+        std::uint8_t seed[32]{};
+        seed[0] = 1;
+        crypto_ed25519_key_pair(rootPrivate, rootPublic, seed);
+        std::uint8_t nodePrivate[64]{};
+        seed[0] = 2;
+        crypto_ed25519_key_pair(nodePrivate, record.publicSigningKey, seed);
+        record.networkId = 0x1234;
+        record.nodeId = nodeId;
+        record.roles = roles;
+        record.recordVersion = 1;
+        std::uint8_t bytes[lmcp::IDENTITY_RECORD_SIZE]{};
+        lmcp::writeIdentityRecord(record, bytes, sizeof(bytes));
+        crypto_ed25519_sign(record.rootSignature, rootPrivate, bytes,
+                            sizeof(bytes) - lmcp::ROOT_SIGNATURE_SIZE);
+    }
+};
+
 void test_three_nodes_discover_route_when_packets_arrive() {
     lmcp::RouteEntry aRoutes[3]{}, bRoutes[3]{}, cRoutes[3]{};
     lmcp::DuplicateRecord aSeen[8]{}, bSeen[8]{}, cSeen[8]{};
     StoredSequence aStored{0, 0, false}, bStored{0, 0, false}, cStored{4, 0, false};
-    lmcp::Node a(1, 0x1234, false, 2, aRoutes, 3, aSeen, 8, 1000, 0, saveSequence, &aStored);
-    lmcp::Node b(2, 0x1234, true, 2, bRoutes, 3, bSeen, 8, 1000, 0, saveSequence, &bStored);
-    lmcp::Node c(3, 0x1234, false, 2, cRoutes, 3, cSeen, 8, 1000, 4, saveSequence, &cStored);
+    SignedIdentity bIdentity(2);
+    lmcp::Node a(1, 0x1234, 2, aRoutes, 3, aSeen, 8, 1000, 0, saveSequence, &aStored);
+    lmcp::Node b(2, 0x1234, 2, bRoutes, 3, bSeen, 8, 1000, 0, saveSequence, &bStored,
+                 nullptr, nullptr, nullptr, nullptr, nullptr,
+                 bIdentity.rootPublic, &bIdentity.record);
+    lmcp::Node c(3, 0x1234, 2, cRoutes, 3, cSeen, 8, 1000, 4, saveSequence, &cStored);
     TEST_ASSERT_TRUE(a.start(0, 0));
     TEST_ASSERT_TRUE(b.start(0, 0));
     TEST_ASSERT_TRUE(c.start(0, 0));
@@ -107,12 +133,43 @@ void test_three_nodes_discover_route_when_packets_arrive() {
     TEST_ASSERT_EQUAL_HEX8(static_cast<std::uint8_t>(lmcp::MessageType::HACK), repeatHeader.messageType);
 }
 
+void test_relay_role_requires_a_verified_identity() {
+    lmcp::RouteEntry sourceRoutes[1]{}, unprivilegedRoutes[1]{}, forgedRoutes[1]{};
+    lmcp::DuplicateRecord sourceSeen[2]{}, unprivilegedSeen[2]{}, forgedSeen[2]{};
+    StoredSequence stored{0, 0, false};
+    SignedIdentity noRelay(2, 0);
+    lmcp::Node source(1, 0x1234, 2, sourceRoutes, 1, sourceSeen, 2, 1000, 0,
+                      saveSequence, &stored);
+    lmcp::Node unprivileged(2, 0x1234, 2, unprivilegedRoutes, 1, unprivilegedSeen, 2,
+                            1000, 0, saveSequence, &stored, nullptr, nullptr, nullptr,
+                            nullptr, nullptr, noRelay.rootPublic, &noRelay.record);
+    TEST_ASSERT_TRUE(source.start(0, 0));
+    TEST_ASSERT_TRUE(unprivileged.start(0, 0));
+    lmcp::OutgoingPacket request{}, forwarded[2]{};
+    std::uint8_t body[8]{};
+    TEST_ASSERT_TRUE(source.requestRoute(3, 2, 0, request));
+    auto result = unprivileged.receive(request.bytes, request.size, 1, false,
+                                       forwarded, body, sizeof(body));
+    TEST_ASSERT_EQUAL_UINT8(0, result.outgoingCount);
+
+    noRelay.record.roles = 1; // The root signature still authorizes roles = 0.
+    lmcp::Node forged(2, 0x1234, 2, forgedRoutes, 1, forgedSeen, 2, 1000, 0,
+                      saveSequence, &stored, nullptr, nullptr, nullptr, nullptr,
+                      nullptr, noRelay.rootPublic, &noRelay.record);
+    TEST_ASSERT_TRUE(forged.start(0, 0));
+    result = forged.receive(request.bytes, request.size, 1, false,
+                            forwarded, body, sizeof(body));
+    TEST_ASSERT_EQUAL_UINT8(0, result.outgoingCount);
+}
+
 void test_route_miss_does_not_acknowledge_data() {
     lmcp::RouteEntry routes[1]{};
     lmcp::DuplicateRecord seen[2]{};
     StoredSequence stored{0, 0, false};
-    lmcp::Node relay(2, 0x1234, true, 2, routes, 1, seen, 2, 1000, 0,
-                     saveSequence, &stored);
+    SignedIdentity relayIdentity(2);
+    lmcp::Node relay(2, 0x1234, 2, routes, 1, seen, 2, 1000, 0,
+                     saveSequence, &stored, nullptr, nullptr, nullptr, nullptr, nullptr,
+                     relayIdentity.rootPublic, &relayIdentity.record);
     TEST_ASSERT_TRUE(relay.start(0, 0));
     lmcp::PacketHeader data{};
     data.messageType = static_cast<std::uint8_t>(lmcp::MessageType::DATA);
@@ -136,9 +193,9 @@ void test_sequence_save_failure_prevents_transmission_and_restart_reuses_saved_v
     StoredSequence aStored{0, 0, true}, cStored{4, 0, true};
     lmcp::RouteEntry aRoutes[2]{}, cRoutes[2]{};
     lmcp::DuplicateRecord aSeen[4]{}, cSeen[4]{};
-    lmcp::Node a(1, 0x1234, false, 2, aRoutes, 2, aSeen, 4, 1000, 0,
+    lmcp::Node a(1, 0x1234, 2, aRoutes, 2, aSeen, 4, 1000, 0,
                  saveSequence, &aStored);
-    lmcp::Node c(3, 0x1234, false, 2, cRoutes, 2, cSeen, 4, 1000, 4,
+    lmcp::Node c(3, 0x1234, 2, cRoutes, 2, cSeen, 4, 1000, 4,
                  saveSequence, &cStored);
     TEST_ASSERT_TRUE(a.start(0, 0));
     TEST_ASSERT_TRUE(c.start(0, 0));
@@ -161,7 +218,7 @@ void test_sequence_save_failure_prevents_transmission_and_restart_reuses_saved_v
 
     lmcp::RouteEntry rebootRoutes[2]{};
     lmcp::DuplicateRecord rebootSeen[4]{};
-    lmcp::Node rebootedA(1, 0x1234, false, 2, rebootRoutes, 2, rebootSeen, 4,
+    lmcp::Node rebootedA(1, 0x1234, 2, rebootRoutes, 2, rebootSeen, 4,
                          1000, aStored.value, saveSequence, &aStored);
     TEST_ASSERT_TRUE(rebootedA.start(0, 0));
     TEST_ASSERT_TRUE(rebootedA.requestRoute(3, 2, 1, request));
@@ -175,7 +232,7 @@ void test_sequence_loads_from_file_after_reboot() {
     {
         lmcp::RouteEntry routes[1]{};
         lmcp::DuplicateRecord seen[2]{};
-        lmcp::Node node(1, 0x1234, false, 2, routes, 1, seen, 2, 1000,
+        lmcp::Node node(1, 0x1234, 2, routes, 1, seen, 2, 1000,
                         retained, saveSequenceFile, &path);
         TEST_ASSERT_TRUE(node.start(0, 0));
         lmcp::OutgoingPacket packet{};
@@ -186,7 +243,7 @@ void test_sequence_loads_from_file_after_reboot() {
     {
         lmcp::RouteEntry routes[1]{};
         lmcp::DuplicateRecord seen[2]{};
-        lmcp::Node rebooted(1, 0x1234, false, 2, routes, 1, seen, 2, 1000,
+        lmcp::Node rebooted(1, 0x1234, 2, routes, 1, seen, 2, 1000,
                             retained, saveSequenceFile, &path);
         TEST_ASSERT_TRUE(rebooted.start(0, 0));
         lmcp::OutgoingPacket packet{};
@@ -205,6 +262,7 @@ void tearDown() {}
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_three_nodes_discover_route_when_packets_arrive);
+    RUN_TEST(test_relay_role_requires_a_verified_identity);
     RUN_TEST(test_route_miss_does_not_acknowledge_data);
     RUN_TEST(test_sequence_save_failure_prevents_transmission_and_restart_reuses_saved_value);
     RUN_TEST(test_sequence_loads_from_file_after_reboot);

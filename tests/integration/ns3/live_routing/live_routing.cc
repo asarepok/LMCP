@@ -281,13 +281,13 @@ int main(int argc, char** argv) {
     lmcp::StaticRouteState aStatic(aCounters, 4, 0, saveStatic, &aSaved);
     lmcp::StaticRouteState bStatic(bCounters, 4, 0, saveStatic, &bSaved);
     lmcp::StaticRouteState cStatic(cCounters, 4, 0, saveStatic, &cSaved);
-    lmcp::Node a(1, 0x1234, false, 2, aRoutes, 3, aSeen, 12, 10000, aStored,
+    lmcp::Node a(1, 0x1234, 2, aRoutes, 3, aSeen, 12, 10000, aStored,
                  saveSequence, &aStored, &aSession, nullptr, nullptr, &aAuth,
                  &aStore, rootPublic, &aRecord, staticMode ? &aStatic : nullptr);
-    lmcp::Node b(2, 0x1234, true, 2, bRoutes, 3, bSeen, 12, 10000, bStored,
+    lmcp::Node b(2, 0x1234, 2, bRoutes, 3, bSeen, 12, 10000, bStored,
                  saveSequence, &bStored, nullptr, nullptr, nullptr, nullptr,
                  &bStore, rootPublic, &bRecord, staticMode ? &bStatic : nullptr);
-    lmcp::Node c(3, 0x1234, false, 2, cRoutes, 3, cSeen, 12, 10000, cStored,
+    lmcp::Node c(3, 0x1234, 2, cRoutes, 3, cSeen, 12, 10000, cStored,
                  saveSequence, &cStored, &cSession, nullptr, nullptr, &cAuth,
                  &cStore, rootPublic, &cRecord, staticMode ? &cStatic : nullptr);
     if (!a.start(0, 0) || !b.start(0, 0) || !c.start(0, 0)) return 1;

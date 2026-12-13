@@ -4,7 +4,7 @@
 
 namespace lmcp {
 
-Node::Node(std::uint16_t nodeId, std::uint16_t networkId, bool relayEnabled,
+Node::Node(std::uint16_t nodeId, std::uint16_t networkId,
            std::uint8_t initialHopLimit,
            RouteEntry* routeStorage, std::size_t routeCapacity,
            DuplicateRecord* duplicateStorage, std::size_t duplicateCapacity,
@@ -14,7 +14,7 @@ Node::Node(std::uint16_t nodeId, std::uint16_t networkId, bool relayEnabled,
            AuthenticationAttempt* authentication, IdentityStore* identities,
            const std::uint8_t* rootPublicKey, IdentityRecord* ownIdentity,
            StaticRouteState* staticRoutes)
-    : nodeId_(nodeId), networkId_(networkId), relayEnabled_(relayEnabled),
+    : nodeId_(nodeId), networkId_(networkId), relayEnabled_(false),
       initialHopLimit_(initialHopLimit),
       routes_(routeStorage, routeCapacity),
       duplicates_(duplicateStorage, duplicateCapacity, duplicateRetention),
@@ -30,7 +30,12 @@ Node::Node(std::uint16_t nodeId, std::uint16_t networkId, bool relayEnabled,
       pendingHeader_{}, hasPending_(false), lastSendError_(SendError::None) {}
 
 bool Node::start(std::uint32_t now, std::uint32_t packetIdReuseWait) {
-    return initialHopLimit_ != 0 && ids_.start(now, packetIdReuseWait);
+    if (initialHopLimit_ == 0 || !ids_.start(now, packetIdReuseWait)) return false;
+    relayEnabled_ = ownIdentity_ != nullptr && rootPublicKey_ != nullptr &&
+                    ownIdentity_->nodeId == nodeId_ && ownIdentity_->networkId == networkId_ &&
+                    verifyIdentityRecord(*ownIdentity_, rootPublicKey_) &&
+                    (ownIdentity_->roles & 1) != 0;
+    return true;
 }
 
 RoutingTable& Node::routes() { return routes_; }

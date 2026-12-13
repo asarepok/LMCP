@@ -35,9 +35,10 @@ using SaveSequence = bool (*)(void* context, std::uint32_t value);
 
 // One node's packet and routing state. Route and duplicate arrays belong to
 // the caller. The radio adapter sends packets returned by receive().
+// Relay permission comes from the verified own identity record at start().
 class Node {
 public:
-    Node(std::uint16_t nodeId, std::uint16_t networkId, bool relayEnabled,
+    Node(std::uint16_t nodeId, std::uint16_t networkId,
          std::uint8_t initialHopLimit,
          RouteEntry* routeStorage, std::size_t routeCapacity,
          DuplicateRecord* duplicateStorage, std::size_t duplicateCapacity,

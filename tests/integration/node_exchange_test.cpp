@@ -28,10 +28,10 @@ struct Fixture {
     lmcp::Session aSession{aWindow, 4}, bSession{bWindow, 4};
     lmcp::RouteEntry aRoutes[2]{}, bRoutes[2]{};
     lmcp::DuplicateRecord aSeen[16]{}, bSeen[16]{};
-    lmcp::Node a{1, 0x1234, false, 2, aRoutes, 2, aSeen, 16, 1000, 0,
+    lmcp::Node a{1, 0x1234, 2, aRoutes, 2, aSeen, 16, 1000, 0,
                  saveSequence, nullptr, &aSession, nullptr, nullptr, &aAuth,
                  &aStore, rootPublic, &aRecord};
-    lmcp::Node b{2, 0x1234, false, 2, bRoutes, 2, bSeen, 16, 1000, 0,
+    lmcp::Node b{2, 0x1234, 2, bRoutes, 2, bSeen, 16, 1000, 0,
                  saveSequence, nullptr, &bSession, nullptr, nullptr, &bAuth,
                  &bStore, rootPublic, &bRecord};
 
