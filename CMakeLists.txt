@@ -21,6 +21,7 @@ add_lmcp_mbedtls()
 set(LMCP_CXX_SOURCES
   src/LMCP.cpp
   src/Messaging.cpp
+  src/Stack.cpp
   src/internal/Packet.cpp
   src/internal/Messages.cpp
   src/internal/Authentication.cpp
@@ -139,6 +140,9 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/packet_test.cpp")
   add_executable(messaging_integration_test tests/integration/messaging_test.cpp)
   target_link_libraries(messaging_integration_test PRIVATE lmcp unity)
   add_test(NAME messaging_integration_test COMMAND messaging_integration_test)
+  add_executable(stack_integration_test tests/integration/stack_test.cpp)
+  target_link_libraries(stack_integration_test PRIVATE lmcp unity)
+  add_test(NAME stack_integration_test COMMAND stack_integration_test)
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/static_routes_test.cpp")
     add_executable(static_routes_integration_test tests/integration/static_routes_test.cpp)
     target_link_libraries(static_routes_integration_test PRIVATE lmcp unity)

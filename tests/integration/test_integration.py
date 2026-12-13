@@ -70,7 +70,7 @@ def main():
             boundaries = [0]
             runs = [["--packet", "rreq", "--fixture", args.fixture],
                     ["--packet", "data", "--fixture", args.fixture],
-                    ["routing"], ["secure"], ["static"], ["messaging"]]
+                    ["routing"], ["secure"], ["static"], ["messaging"], ["stack"]]
             for run in runs:
                 subprocess.run([sys.executable, str(INTEGRATION / "run_scenario.py")] + run,
                                env=env, check=True)
@@ -92,7 +92,7 @@ def main():
         assert len(rows) == boundaries[-1], (len(rows), boundaries)
         parts = [rows[boundaries[i]:boundaries[i + 1]] for i in range(len(runs))]
         initial = parts[0] + parts[1]
-        routing, secure, static, messaging = parts[2:]
+        routing, secure, static, messaging, stack = parts[2:]
         COMMENT = 13
 
         def sent(part):
@@ -159,11 +159,24 @@ def main():
         assert dataFrames and all(row[11] for row in dataFrames), dataFrames
         originals = [(row[11], row[12]) for row in dataFrames if row[2] == row[3]]
         assert originals[:4] == messages[:4], originals
-        for part in (secure, static, messaging):
+        for part in (secure, static, messaging, stack):
             assert any(row[COMMENT].endswith("keys") for row in part), part
+
+        # Complete Stack nodes (drone, relay, ground): the ground station's
+        # request and subscription start route discovery and authentication on
+        # their own, then messaging runs over the relay (§6, §4.2, §8).
+        stackSent = sent(stack)
+        assert [row[1] for row in stackSent[:5]] == ["0x06", "0x06", "0x07", "0x07", "0x0a"], stackSent
+        assert stackSent[0][2] == "0x0003", stackSent[0]
+        assert [row[1] for row in stackSent[5:9]] == ["0x03", "0x03", "0x04", "0x04"], stackSent
+        stackMessages = {(row[11], row[12]) for row in stackSent if row[11]}
+        assert {("0x01", "battery"), ("0x02", "battery"), ("0x03", "telemetry"),
+                ("0x02", "telemetry"), ("0x04", "telemetry")} <= stackMessages, stackMessages
+        publishes = [row for row in stackSent if row[11] == "0x04" and row[2] == row[3]]
+        assert len(publishes) >= 8, publishes
         assert all(row[COMMENT].startswith("LMCP-SIM") for row in rows), rows
-        print("PASS: routing, authentication, encrypted DATA, static PING/PONG, and application "
-              "messaging reached one live capture")
+        print("PASS: routing, authentication, encrypted DATA, static PING/PONG, application "
+              "messaging, and complete Stack nodes reached one live capture")
 
 
 if __name__ == "__main__":

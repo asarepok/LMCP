@@ -17,6 +17,8 @@ Run the commands in this file from the LMCP project directory.
 - `integration/ns3/` contains the simulated radio network used by the integration test.
 - `integration/fixtures/` creates packet and authentication demonstration data using the LMCP library.
 - `integration/ns3/live_routing/` runs three live LMCP node instances over simulated radios. Its secure mode also authenticates A and C and sends encrypted data through B. Its messaging mode runs application messaging between A and C.
+- `integration/ns3/live_stack/` runs three complete nodes built with `lmcp::Stack`, the engine behind the board layer: drone, relay and ground. The ground station only asks for the drone's battery reading and subscribes to its telemetry by name. Stack finds the route, authenticates, retries and renews on its own.
+- `integration/stack_test.cpp` tests `lmcp::Stack` on the computer: three nodes on a simulated channel, provisioning checks, names, route discovery and authentication on first send, messaging, bench mode, unreachable peers, a lost relay, and restarts.
 - `integration/wireshark/` contains the capture source, Lua plugin, and plugin test.
 - `integration/run_scenario.py` runs one named packet scenario through the simulated radios.
 - `integration/test_integration.py` runs scenarios through one live capture and checks the complete path.
@@ -122,6 +124,17 @@ python3 tests/integration/run_scenario.py static
 ```
 
 A is an administrator-enabled node in this scenario. It broadcasts one signed `SRC` listing A → B → C. That packet installs routes to both ends of the path, including C's route back to A. The terminal prints each route installed by the real `Node` instances. Wireshark shows the `SRC` path in the Info column. After installation, A and C authenticate, A sends a protected `PING`, and C sends a protected `PONG` back through B. The scenario prints `PASS` only if A receives the matching `PONG` and both directions used the static routes. No `RREQ` is sent.
+
+## Complete nodes in Wireshark
+
+Keep the same capture open and run:
+
+```sh
+cmake --build build --target lmcp
+python3 tests/integration/run_scenario.py stack
+```
+
+This runs the same code a board will run, without the board. All three nodes start from their stored credentials, including their saved Packet ID position, so they can send at once after starting (§3.1). One second in, the capture shows the whole sequence that one request produces: route discovery, authentication, the request and its response, the subscription, and the telemetry updates. `--bench` works here too.
 
 ## Bench mode: every node in range
 

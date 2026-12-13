@@ -38,20 +38,22 @@ def stream_fixture_events(fixture, marker, name):
     print(f"{name} scenario sent {len(events)} packet events")
 
 
-def run_live_scenario(secure=False, static=False, messaging=False, bench=False):
+def run_live_scenario(secure=False, static=False, messaging=False, bench=False, stack=False):
     if not (ROOT / "build" / "liblmcp.a").is_file():
         raise RuntimeError("Build the library first: cmake --build build --target lmcp")
     if not (NS3 / "ns3").is_file():
         raise RuntimeError(f"ns-3 not found at {NS3}")
-    source = ROOT / "tests" / "integration" / "ns3" / "live_routing"
-    target = NS3 / "scratch" / "lmcp_live_routing"
+    scenario = "live_stack" if stack else "live_routing"
+    source = ROOT / "tests" / "integration" / "ns3" / scenario
+    target = NS3 / "scratch" / f"lmcp_{scenario}"
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
         try:
             connection.connect(SOCKET_PATH)
         except OSError as error:
             raise RuntimeError("Start the LMCP ns-3 simulation capture in Wireshark first") from error
         shutil.copytree(source, target, dirs_exist_ok=True)
-        program = ("live_routing --messaging=1" if messaging else
+        program = ("live_stack" if stack else
+                   "live_routing --messaging=1" if messaging else
                    "live_routing --static=1" if static else
                    "live_routing --secure=1" if secure else "live_routing")
         if bench:
@@ -71,7 +73,7 @@ def run_live_scenario(secure=False, static=False, messaging=False, bench=False):
                     print(line, end="", flush=True)
             result = process.wait()
             if result == 0:
-                name = ("Messaging" if messaging else "Static" if static else
+                name = ("Stack" if stack else "Messaging" if messaging else "Static" if static else
                         "Secure" if secure else "Routing")
                 print(f"{name} scenario delivered {count} radio events")
             return result
@@ -83,7 +85,7 @@ def run_live_scenario(secure=False, static=False, messaging=False, bench=False):
 
 def main():
     parser = argparse.ArgumentParser(description="Run one LMCP integration scenario")
-    parser.add_argument("scenario", nargs="?", choices=("rreq", "data", "authentication", "routing", "secure", "static", "messaging"), default=None)
+    parser.add_argument("scenario", nargs="?", choices=("rreq", "data", "authentication", "routing", "secure", "static", "messaging", "stack"), default=None)
     parser.add_argument("--packet", choices=("rreq", "data"), help=argparse.SUPPRESS)
     parser.add_argument("--fixture", type=Path, default=ROOT / "build" / "lmcp_packet_fixture")
     parser.add_argument("--bench", action="store_true",
@@ -93,9 +95,10 @@ def main():
     if scenario == "authentication":
         stream_fixture_events(AUTH_FIXTURE, "AUTH_EVENT", "Authentication")
         return 0
-    if scenario in ("routing", "secure", "static", "messaging"):
+    if scenario in ("routing", "secure", "static", "messaging", "stack"):
         return run_live_scenario(secure=scenario == "secure", static=scenario == "static",
-                                 messaging=scenario == "messaging", bench=args.bench)
+                                 messaging=scenario == "messaging", bench=args.bench,
+                                 stack=scenario == "stack")
     source = ROOT / "tests" / "integration" / "ns3" / "direct_lora.cc"
     target = NS3 / "scratch" / "direct_lora.cc"
     fixture = args.fixture.resolve()
