@@ -208,6 +208,11 @@ public:
                    std::uint32_t lease = 0);
     bool unsubscribe(std::uint16_t peer, const char* topic);
 
+    // Broadcasts a root-signed identity record (MODI, §5.4.2), for example new
+    // roles from the provisioning tool. Any node may send one. Returns false
+    // if the record is invalid, not newer than the one known, or the queue is full.
+    bool broadcastIdentity(const std::uint8_t* record, std::size_t size);
+
     // A packet from the radio. Call from the main loop, not an interrupt.
     void receive(const std::uint8_t* packet, std::size_t size);
     // Sends due packets and runs retries and timers. Call every few ms.

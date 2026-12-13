@@ -38,6 +38,17 @@ LMCP_ESP32::LMCP_ESP32(PhysicalLayer& radio, Stream& console)
       ledPin_(LMCP_NO_LED), ledDriven_(false), ledLit_(false), line_{}, lineLength_(0),
       onData_(), topics_{}, requests_{}, subscriptions_{} {
     board_.owner = this;
+    provisioner_.onRecord(&LMCP_ESP32::recordThunk, this);
+}
+
+// A record from the provisioning tool (LMCP UPDATE), or this board's own newer
+// record. Broadcasting it also applies this board's own new roles at once.
+const char* LMCP_ESP32::recordThunk(void* context, const std::uint8_t* record, bool own) {
+    auto* self = static_cast<LMCP_ESP32*>(context);
+    if (!self->started_) return "not-started";  // an own record still applies at the next begin()
+    if (!self->stack_.broadcastIdentity(record, LMCP::IDENTITY_RECORD_SIZE)) return "refused";
+    self->report(own ? "new roles applied and broadcast" : "identity update broadcast");
+    return nullptr;
 }
 
 // Board services.

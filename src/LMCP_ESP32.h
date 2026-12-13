@@ -226,6 +226,7 @@ private:
     void handleEvent(const LMCP::StackEvent& event);
     void handleMessage(const LMCP::MessageEvent& message);
     static void radioInterrupt();
+    static const char* recordThunk(void* context, const std::uint8_t* record, bool own);
     static void eventThunk(void* context, const LMCP::StackEvent& event);
     static LMCP::ResponseStatus requestThunk(void* context, std::uint16_t peer,
                                              const std::uint8_t* request, std::size_t requestSize,

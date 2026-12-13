@@ -1,6 +1,7 @@
 // A board's provisioning side on standard input and output, for testing the
 // lmcp tool without hardware. It runs the same Provisioner as the boards,
-// with storage in memory. The first argument seeds the board's key.
+// with storage in memory. The first argument seeds the board's key. With a
+// second argument "stopped", its node is not running and cannot broadcast.
 #include "Provisioning.h"
 
 #include <cstdio>
@@ -37,11 +38,30 @@ struct MemoryBoard : LMCP::Platform {
     std::uint32_t timeOnAir(std::size_t size) override { return static_cast<std::uint32_t>(size); }
 };
 
+// Stands in for the node: keeps the records it would broadcast.
+struct Node {
+    bool running = true;
+    std::vector<std::string> broadcasts;
+    static const char* handle(void* context, const std::uint8_t* record, bool own) {
+        auto* node = static_cast<Node*>(context);
+        if (!node->running) return "not-started";
+        char text[2 * LMCP::IDENTITY_RECORD_SIZE + 8];
+        int at = std::snprintf(text, sizeof(text), "%s:", own ? "own" : "any");
+        for (std::size_t i = 0; i < LMCP::IDENTITY_RECORD_SIZE; ++i)
+            at += std::snprintf(text + at, sizeof(text) - static_cast<std::size_t>(at), "%02x", record[i]);
+        node->broadcasts.emplace_back(text);
+        return nullptr;
+    }
+};
+
 } // namespace
 
 int main(int argc, char** argv) {
     MemoryBoard board(static_cast<std::uint8_t>(argc > 1 ? std::atoi(argv[1]) : 1));
     LMCP::Provisioner provisioner(board);
+    Node node;
+    node.running = !(argc > 2 && std::strcmp(argv[2], "stopped") == 0);
+    provisioner.onRecord(&Node::handle, &node);
     if (!provisioner.start()) return 1;
     char text[LMCP::Provisioner::MAX_LINE];
     // Sketch output that is not for the tool, then the HELLO line.
@@ -60,6 +80,7 @@ int main(int argc, char** argv) {
                 for (std::uint8_t b : value.second) std::printf("%02x", b);
                 std::printf("\n");
             }
+            for (const std::string& sent : node.broadcasts) std::printf("TEST broadcast=%s\n", sent.c_str());
             std::printf("TEST END\n");
         }
         std::fflush(stdout);

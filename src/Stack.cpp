@@ -219,6 +219,14 @@ const char* Stack::nameOf(std::uint16_t id) const {
     return nullptr;
 }
 
+bool Stack::broadcastIdentity(const std::uint8_t* bytes, std::size_t size) {
+    IdentityRecord record{};
+    OutgoingPacket packet{};
+    return core_ != nullptr && bytes != nullptr && size == IDENTITY_RECORD_SIZE &&
+           readIdentityRecord(bytes, size, record) &&
+           core_->node.broadcastIdentityUpdate(record, platform_.now(), packet) && enqueue(packet, 0);
+}
+
 bool Stack::ignore(std::uint16_t id) { return core_ != nullptr && core_->node.ignore(id); }
 void Stack::stopIgnoring() { if (core_ != nullptr) core_->node.stopIgnoring(); }
 

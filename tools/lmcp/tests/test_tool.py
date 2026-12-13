@@ -90,8 +90,8 @@ class NetworkTest(TemporaryHome):
     def test_node_ids_and_names(self):
         network, _ = Network.create("n", "password1")
         self.assertEqual(network.next_node_id(), 1)
-        network.add_node("drone", 1, ["endpoint"], 1, bytes(32))
-        network.add_node("relay", 3, ["relay"], 1, bytes([1]) * 32)
+        network.add_node("drone", 1, ["endpoint"], 1, bytes(32), bytes(103))
+        network.add_node("relay", 3, ["relay"], 1, bytes([1]) * 32, bytes(103))
         self.assertEqual(network.next_node_id(), 2)
         with self.assertRaisesRegex(NetworkError, "already"):
             network.check_new_name("DRONE")
@@ -172,11 +172,12 @@ class EndToEndTest(TemporaryHome):
             os.close(slave)
         super().tearDown()
 
-    def board(self, seed):
+    def board(self, seed, running=True):
         """Start a board. Returns the serial device to open."""
         master, slave = os.openpty()
         tty.setraw(slave)
-        process = subprocess.Popen([str(FIXTURE), str(seed)], stdin=master, stdout=master)
+        process = subprocess.Popen([str(FIXTURE), str(seed)] + ([] if running else ["stopped"]),
+                                   stdin=master, stdout=master)
         self.boards.append((process, master, slave))
         return os.ttyname(slave)
 
@@ -196,7 +197,9 @@ class EndToEndTest(TemporaryHome):
                 self.assertIsNotNone(line, "no dump")
                 if line == "TEST END":
                     return values
-                if line.startswith("TEST "):
+                if line.startswith("TEST broadcast="):
+                    values.setdefault("broadcasts", []).append(line[15:])
+                elif line.startswith("TEST "):
                     key, _, value = line[5:].partition("=")
                     values[key] = value
 
@@ -218,7 +221,7 @@ class EndToEndTest(TemporaryHome):
         self.assertEqual(stored["lease"], "000493e0")  # 300000 ms
         self.assertEqual(stored["names"], names_blob([(1, "drone")]).hex())
         self.assertEqual(network.nodes, [{"name": "drone", "id": 1, "roles": ["endpoint"], "version": 1,
-                                          "public_key": key.hex()}])
+                                          "public_key": key.hex(), "record": record.hex(), "delivered": True}])
 
         relay = self.board(100)
         code, output = self.lmcp("add", "--port", relay, "--name", "relay1", "--roles", "relay,endpoint")
@@ -241,7 +244,7 @@ class EndToEndTest(TemporaryHome):
                                  password="wrong")
         self.assertEqual(code, 1)
         self.assertIn("wrong password", output)
-        Network.load("drone-net").add_node("drone", 1, ["endpoint"], 1, bytes(32))
+        Network.load("drone-net").add_node("drone", 1, ["endpoint"], 1, bytes(32), bytes(103))
         code, output = self.lmcp("add", "--port", device, "--name", "DRONE", "--roles", "endpoint")
         self.assertEqual(code, 1)
         self.assertIn("already a node named drone", output)
@@ -271,6 +274,69 @@ class EndToEndTest(TemporaryHome):
         node = Network.load("drone-net").nodes
         self.assertEqual(len(node), 1)
         self.assertEqual((node[0]["version"], node[0]["public_key"]), (2, key.hex()))
+
+    def record_on(self, device):
+        return read_record(bytes.fromhex(self.stored(device)["rec"]))
+
+    def test_roles_revoke_sync_and_list(self):
+        drone, ground, relay = self.board(1), self.board(100), self.board(50, running=False)
+        for device, name, roles in ((drone, "drone", "endpoint"), (ground, "ground", "ground"),
+                                    (relay, "relay1", "relay")):
+            code, output = self.lmcp("add", "--port", device, "--name", name, "--roles", roles,
+                                     "--network", "drone-net")
+            self.assertEqual(code, 0, output)
+
+        # The node's own board gets its new record directly; its node applies and broadcasts it.
+        code, output = self.lmcp("roles", "drone", "relay,endpoint", "--port", drone)
+        self.assertEqual(code, 0, output)
+        self.assertIn("drone: now endpoint, relay (version 2)", output)
+        self.assertEqual(self.record_on(drone)[2:4], (0x05, 2))
+        v2 = Network.load("drone-net").find_name("drone")["record"]
+        self.assertEqual(self.stored(drone)["broadcasts"], ["own:" + v2])
+
+        # Through another running board, it is broadcast.
+        code, output = self.lmcp("roles", "drone", "endpoint", "--port", ground)
+        self.assertEqual(code, 0, output)
+        self.assertIn("drone: broadcast through ground", output)
+        v3 = Network.load("drone-net").find_name("drone")
+        self.assertEqual((v3["version"], v3["delivered"]), (3, True))
+        self.assertEqual(self.stored(ground)["broadcasts"], ["any:" + v3["record"]])
+        self.assertEqual(self.record_on(drone)[3], 2)  # the drone's board itself still has version 2
+
+        # sync gives the drone's board its newest record and every board the names.
+        code, output = self.lmcp("sync", "--port", drone)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.record_on(drone)[2:4], (0x04, 3))
+        self.assertEqual(self.stored(drone)["names"],
+                         names_blob([(1, "drone"), (2, "ground"), (3, "relay1")]).hex())
+
+        # A board whose node is not running cannot broadcast: the record waits.
+        code, output = self.lmcp("revoke", "drone", "--port", relay)
+        self.assertEqual(code, 1)
+        self.assertIn("--yes", output)
+        code, output = self.lmcp("revoke", "drone", "--yes", "--port", relay)
+        self.assertEqual(code, 0, output)
+        self.assertIn("not running", output)
+        self.assertIn("drone: not delivered yet", output)
+        code, output = self.lmcp("list")
+        self.assertEqual(code, 0, output)
+        self.assertRegex(output, r"drone\s+1\s+4\s+revoked\s+\(not delivered yet")
+        self.assertRegex(output, r"ground\s+2\s+1\s+admin, endpoint\n")
+        code, output = self.lmcp("sync", "--port", ground)
+        self.assertEqual(code, 0, output)
+        self.assertIn("drone: broadcast through ground", output)
+        revoked = Network.load("drone-net").find_name("drone")
+        self.assertTrue(revoked["delivered"])
+        self.assertEqual(read_record(bytes.fromhex(revoked["record"]))[2:4], (0, 4))
+
+        # A revoked name can be given to a new board, which is asked for roles again.
+        code, output = self.lmcp("add", "--port", self.board(200), "--name", "drone", "--replace")
+        self.assertEqual(code, 1)
+        self.assertIn("roles", output)
+
+        code, output = self.lmcp("roles", "nobody", "relay")
+        self.assertEqual(code, 1)
+        self.assertIn("no node named nobody", output)
 
     def test_no_board_on_port(self):
         master, slave = os.openpty()

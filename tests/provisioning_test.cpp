@@ -235,6 +235,53 @@ void test_names_sync_and_other_lines() {
     TEST_ASSERT_EQUAL_STRING("LMCP ERROR unknown-command", ask(board, "LMCP REBOOT").c_str());
 }
 
+struct Broadcasts {
+    std::vector<std::pair<std::string, bool>> seen;
+    const char* answer = nullptr;
+    static const char* handle(void* context, const std::uint8_t* record, bool own) {
+        auto* self = static_cast<Broadcasts*>(context);
+        self->seen.emplace_back(hex(record, LMCP::IDENTITY_RECORD_SIZE), own);
+        return self->answer;
+    }
+};
+
+void test_update_passes_verified_records_to_the_node() {
+    Flash flash;
+    Root root, other(0x77);
+    LMCP::Provisioner board(flash);
+    TEST_ASSERT_TRUE(board.start());
+    const auto publicKey = publicKeyFrom(board);
+    const std::vector<std::uint8_t> otherKey(32, 0x42);
+    const std::string relayRecord = root.record(otherKey, 2, LMCP::ROLE_RELAY, 3);
+    TEST_ASSERT_EQUAL_STRING("LMCP ERROR not-provisioned", ask(board, "LMCP UPDATE rec=" + relayRecord).c_str());
+    TEST_ASSERT_EQUAL_STRING("LMCP OK node=0001",
+                             ask(board, "LMCP PROVISION rec=" + root.record(publicKey, 1) + " root=" + root.rootHex()).c_str());
+    TEST_ASSERT_EQUAL_STRING("LMCP ERROR not-supported", ask(board, "LMCP UPDATE rec=" + relayRecord).c_str());
+
+    Broadcasts broadcasts;
+    board.onRecord(&Broadcasts::handle, &broadcasts);
+    TEST_ASSERT_EQUAL_STRING("LMCP OK sent", ask(board, "LMCP UPDATE rec=" + relayRecord).c_str());
+    TEST_ASSERT_EQUAL_UINT(1, broadcasts.seen.size());
+    TEST_ASSERT_EQUAL_STRING(relayRecord.c_str(), broadcasts.seen[0].first.c_str());
+    TEST_ASSERT_FALSE(broadcasts.seen[0].second);
+    broadcasts.answer = "not-started";
+    TEST_ASSERT_EQUAL_STRING("LMCP ERROR not-started", ask(board, "LMCP UPDATE rec=" + relayRecord).c_str());
+    TEST_ASSERT_EQUAL_STRING("LMCP ERROR signature",
+                             ask(board, "LMCP UPDATE rec=" + other.record(otherKey, 2, LMCP::ROLE_RELAY, 4)).c_str());
+    TEST_ASSERT_EQUAL_STRING("LMCP ERROR format", ask(board, "LMCP UPDATE rec=" + relayRecord.substr(2)).c_str());
+    TEST_ASSERT_EQUAL_STRING("LMCP ERROR record",
+                             ask(board, "LMCP UPDATE rec=" + root.record(otherKey, 2, 0x80, 4)).c_str());
+    TEST_ASSERT_EQUAL_UINT(2, broadcasts.seen.size());  // nothing for the refused ones
+
+    // The board's own newer record, given over USB, also reaches the node.
+    broadcasts.answer = nullptr;
+    const std::string own = root.record(publicKey, 1, LMCP::ROLE_RELAY | LMCP::ROLE_ENDPOINT, 2);
+    TEST_ASSERT_EQUAL_STRING("LMCP OK node=0001", ask(board, "LMCP PROVISION rec=" + own + " root=" + root.rootHex()).c_str());
+    TEST_ASSERT_EQUAL_UINT(3, broadcasts.seen.size());
+    TEST_ASSERT_EQUAL_STRING(own.c_str(), broadcasts.seen[2].first.c_str());
+    TEST_ASSERT_TRUE(broadcasts.seen[2].second);
+}
+
 void test_keystream_random() {
     LMCP::KeystreamRandom random;
     std::uint8_t out[100]{};
@@ -278,6 +325,7 @@ int main() {
     RUN_TEST(test_provisioning_refuses_bad_records);
     RUN_TEST(test_provisioned_board_accepts_only_newer_record_from_same_root);
     RUN_TEST(test_names_sync_and_other_lines);
+    RUN_TEST(test_update_passes_verified_records_to_the_node);
     RUN_TEST(test_keystream_random);
     return UNITY_END();
 }

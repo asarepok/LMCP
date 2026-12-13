@@ -155,7 +155,14 @@ class Network:
             raise NetworkError(f"there is already a node named {stored}")
         return stored
 
-    def add_node(self, name, node_id, roles, version, public_key):
+    def add_node(self, name, node_id, roles, version, public_key, record):
         self.nodes.append({"name": name, "id": node_id, "roles": roles, "version": version,
-                           "public_key": public_key.hex()})
+                           "public_key": public_key.hex(), "record": record.hex(), "delivered": True})
+        self.save()
+
+    def update_node(self, node, roles, version, record, delivered, public_key=None):
+        """Keeps a newly signed record. delivered is False until a board has it."""
+        node.update(roles=roles, version=version, record=record.hex(), delivered=delivered)
+        if public_key is not None:
+            node["public_key"] = public_key.hex()
         self.save()

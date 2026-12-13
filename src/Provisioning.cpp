@@ -94,7 +94,13 @@ int checkNames(const std::uint8_t* names, std::size_t size) {
 }
 
 Provisioner::Provisioner(Platform& platform)
-    : platform_(platform), provisioned_(false), pendingKey_{}, publicKey_{}, record_{}, root_{} {}
+    : platform_(platform), provisioned_(false), pendingKey_{}, publicKey_{}, record_{}, root_{},
+      onRecord_(nullptr), recordContext_(nullptr) {}
+
+void Provisioner::onRecord(RecordHandler handler, void* context) {
+    onRecord_ = handler;
+    recordContext_ = context;
+}
 
 Provisioner::~Provisioner() { crypto_wipe(pendingKey_, sizeof(pendingKey_)); }
 
@@ -142,6 +148,7 @@ std::size_t Provisioner::handle(const char* line, char* reply, std::size_t capac
     if (std::strcmp(command, "INFO") == 0) return info(reply, capacity);
     if (std::strncmp(command, "PROVISION ", 10) == 0) return provision(command + 10, reply, capacity);
     if (std::strncmp(command, "NAMES ", 6) == 0) return names(command + 6, reply, capacity);
+    if (std::strncmp(command, "UPDATE ", 7) == 0) return update(command + 7, reply, capacity);
     if (std::strncmp(command, "HELLO", 5) == 0 || std::strncmp(command, "OK", 2) == 0 ||
         std::strncmp(command, "ERROR", 5) == 0 || std::strncmp(command, "INFO v1", 7) == 0) return 0;
     return say(reply, capacity, "LMCP ERROR unknown-command");
@@ -189,6 +196,8 @@ std::size_t Provisioner::provision(const char* arguments, char* reply, std::size
             !platform_.save(storage::IDENTITY, recordBytes, sizeof(recordBytes)))
             return say(reply, capacity, "LMCP ERROR storage");
         record_ = record;
+        // A running node applies its new roles at once and tells the others.
+        if (onRecord_ != nullptr) onRecord_(recordContext_, recordBytes, true);
     } else {
         // The identity record goes last: a board without it is not provisioned,
         // so a failure part way leaves it waiting for another attempt.
@@ -231,6 +240,27 @@ std::size_t Provisioner::names(const char* arguments, char* reply, std::size_t c
     if (!platform_.save(storage::NAMES, bytes, size)) return say(reply, capacity, "LMCP ERROR storage");
     char text[32];
     std::snprintf(text, sizeof(text), "LMCP OK names=%d", count);
+    return say(reply, capacity, text);
+}
+
+std::size_t Provisioner::update(const char* arguments, char* reply, std::size_t capacity) {
+    if (!provisioned_) return say(reply, capacity, "LMCP ERROR not-provisioned");
+    const char* value = nullptr;
+    std::size_t length = 0, size = 0;
+    std::uint8_t bytes[IDENTITY_RECORD_SIZE];
+    IdentityRecord record{};
+    if (!argument(arguments, "rec", value, length) || !readHex(value, length, bytes, sizeof(bytes), size) ||
+        size != sizeof(bytes) || !readIdentityRecord(bytes, sizeof(bytes), record))
+        return say(reply, capacity, "LMCP ERROR format");
+    if (record.networkId != record_.networkId || record.nodeId == 0 || record.nodeId == 0xffff ||
+        record.recordVersion == 0 || (record.roles & ROLE_RESERVED_MASK) != 0)
+        return say(reply, capacity, "LMCP ERROR record");
+    if (!verifyIdentityRecord(record, root_)) return say(reply, capacity, "LMCP ERROR signature");
+    if (onRecord_ == nullptr) return say(reply, capacity, "LMCP ERROR not-supported");
+    const char* reason = onRecord_(recordContext_, bytes, false);
+    if (reason == nullptr) return say(reply, capacity, "LMCP OK sent");
+    char text[48];
+    std::snprintf(text, sizeof(text), "LMCP ERROR %s", reason);
     return say(reply, capacity, text);
 }
 

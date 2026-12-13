@@ -15,7 +15,7 @@ ROLE_MENU = [
     ("Sends/receives data", ["endpoint"]),
     ("Relays for others", ["relay"]),
     ("Both", ["endpoint", "relay"]),
-    ("Ground station", ["endpoint", "admin"]),
+    ("Ground station", ["admin", "endpoint"]),
 ]
 
 
@@ -175,12 +175,15 @@ def choose_name(network, given, replace):
 def choose_roles(given):
     if given is not None:
         if given.lower() == "ground":
-            return ["endpoint", "admin"]
+            return ["admin", "endpoint"]
         roles = sorted({r.strip().lower() for r in given.split(",") if r.strip()})
         unknown = [r for r in roles if r not in ROLE_BITS]
         if unknown or not roles:
             raise Stop(f"roles are endpoint, relay and admin (or ground), for example --roles endpoint,relay")
         return roles
+    if not interactive():
+        raise Stop("the node's roles are needed: endpoint, relay or admin, comma-separated, or ground "
+                   "(with lmcp add, as --roles)")
     menu = "  ".join(f"{i}) {label}" for i, (label, _) in enumerate(ROLE_MENU, 1))
     while True:
         answer = ask(f"What does it do?  {menu}\nChoose")
@@ -207,16 +210,15 @@ def add(args):
         if replaced is not None:
             # Same Node ID with a newer version: nodes accept only a newer record for a known ID.
             node_id, version = replaced["id"], replaced["version"] + 1
-            roles = choose_roles(args.roles) if args.roles is not None else replaced["roles"]
+            # A revoked node has no roles left: ask again.
+            keep = args.roles is None and replaced["roles"]
+            roles = replaced["roles"] if keep else choose_roles(args.roles)
         else:
             roles = choose_roles(args.roles)
             node_id, version = network.next_node_id(), 1
 
     if root_key is None:
-        try:
-            root_key = network.unlock(password(f"Password for {network.name}"))
-        except NetworkError as error:
-            raise Stop(str(error)) from None
+        root_key = unlock(network)
 
     record = build_record(network.network_id, node_id, role_bits(roles), version, info.public_key, root_key.sign)
     everyone = [(n["id"], n["name"]) for n in network.nodes if n["id"] != node_id] + [(node_id, name)]
@@ -232,11 +234,168 @@ def add(args):
     if answered != node_id:
         raise Stop(f"the board answered with node {answered}, expected {node_id}")
     if replaced is not None:
-        replaced.update(roles=roles, version=version, public_key=info.public_key.hex())
-        network.save()
+        network.update_node(replaced, roles, version, record, True, info.public_key)
     elif known is None:
-        network.add_node(name, node_id, roles, version, info.public_key)
+        network.add_node(name, node_id, roles, version, info.public_key, record)
+    else:
+        network.update_node(known, roles, version, record, True)
     print(f"{name} is node {node_id}. Plug in the next board and run lmcp add again.")
+
+
+def unlock(network):
+    try:
+        return network.unlock(password(f"Password for {network.name}"))
+    except NetworkError as error:
+        raise Stop(str(error)) from None
+
+
+def all_names(network):
+    return names_blob(sorted((n["id"], n["name"]) for n in network.nodes))
+
+
+def describe_roles(roles):
+    return ", ".join(sorted(roles)) if roles else "revoked"
+
+
+# --- lmcp list -----------------------------------------------------------------
+
+def list_nodes(args):
+    network = existing_network(args.network)
+    print(f"{network.name}: network 0x{network.network_id:04x}, default lease {network.default_lease_ms // 1000} s, "
+          f"kept in {network.directory}")
+    if not network.nodes:
+        print("No nodes yet. Plug in a board and run lmcp add.")
+        return
+    print(f"  {'NAME':<16} {'NODE':>6}  {'VERSION':>7}  ROLES")
+    for node in sorted(network.nodes, key=lambda n: n["id"]):
+        pending = "" if node.get("delivered", True) else "   (not delivered yet: run lmcp sync)"
+        print(f"  {node['name']:<16} {node['id']:>6}  {node['version']:>7}  {describe_roles(node['roles'])}{pending}")
+
+
+def existing_network(name):
+    network = choose_network(name)
+    if network is None:
+        raise Stop("no network yet. Plug in a board and run lmcp add to create one")
+    return network
+
+
+# --- delivering records: lmcp roles, revoke and sync -----------------------------
+
+def boards_of(network, port):
+    """Plugged-in boards of this network: [(device, Info)]. Mentions the others."""
+    devices = [port] if port else [device for device, _ in candidate_ports()]
+    found = []
+    for device in devices:
+        info, error = probe(device)
+        if error:
+            print(f"  {device}: {error}")
+        elif info is None:
+            continue
+        elif info.state == "provisioned" and info.network_id == network.network_id:
+            found.append((device, info))
+        else:
+            print(f"  {device}: skipped, {describe(info, network)}")
+    return found
+
+
+def deliver(network, boards, sync_names=False):
+    """Sends records that no board has yet, and node names when sync_names.
+
+    A node's own board gets its record directly. Other records are broadcast
+    (MODI) through any running board; nodes in range accept them and forward
+    them once."""
+    root = network.root_public_key
+    for device, info in boards:
+        node = network.find_id(info.node_id)
+        label = node["name"] if node else f"node {info.node_id}"
+        try:
+            with Board(device) as board:
+                if node and node.get("record") and node["public_key"] == info.public_key.hex() \
+                        and node["version"] > info.version:
+                    board.provision(bytes.fromhex(node["record"]), root, network.default_lease_ms, all_names(network))
+                    network.update_node(node, node["roles"], node["version"], bytes.fromhex(node["record"]), True)
+                    print(f"  {label}: now {describe_roles(node['roles'])} (version {node['version']})")
+                elif sync_names:
+                    board.command(f"LMCP NAMES names={all_names(network).hex()}")
+                    print(f"  {label}: node names updated")
+        except BoardError as error:
+            print(f"  {label}: {error}")
+
+    for node in network.nodes:
+        if node.get("delivered", True):
+            continue
+        for device, info in boards:
+            try:
+                with Board(device) as board:
+                    board.command(f"LMCP UPDATE rec={node['record']}")
+            except BoardError as error:
+                via = network.find_id(info.node_id)
+                print(f"  {node['name']}: cannot broadcast through {via['name'] if via else device}: {error}")
+                continue
+            via = network.find_id(info.node_id)
+            network.update_node(node, node["roles"], node["version"], bytes.fromhex(node["record"]), True)
+            print(f"  {node['name']}: broadcast through {via['name'] if via else device}. Nodes in range "
+                  f"accept it; a node out of range keeps its old roles until it hears it.")
+            break
+        else:
+            print(f"  {node['name']}: not delivered yet. Plug in {node['name']} or any running node of "
+                  f"{network.name}, then run lmcp sync.")
+
+
+def sign_new_roles(network, name, roles):
+    node = network.find_name(name)
+    if node is None:
+        raise Stop(f"there is no node named {normalize_name(name) or name} in {network.name}")
+    if sorted(roles) == sorted(node["roles"]) and node.get("delivered", True):
+        print(f"{node['name']} already has {describe_roles(roles)}.")
+        return None
+    root_key = unlock(network)
+    version = node["version"] + 1
+    if version > 0xFFFF:
+        raise Stop(f"{node['name']} has used every record version; give it a new name with lmcp add")
+    record = build_record(network.network_id, node["id"], role_bits(roles), version,
+                          bytes.fromhex(node["public_key"]), root_key.sign)
+    network.update_node(node, roles, version, record, False)
+    return node
+
+
+def roles(args):
+    network = existing_network(args.network)
+    if network.find_name(args.name) is None:
+        raise Stop(f"there is no node named {args.name} in {network.name}")
+    chosen = choose_roles(args.roles)
+    node = sign_new_roles(network, args.name, chosen)
+    if node is None:
+        return
+    print(f"Signed {node['name']} as {describe_roles(chosen)} (version {node['version']}).")
+    deliver(network, boards_of(network, args.port))
+
+
+def revoke(args):
+    network = existing_network(args.network)
+    node = network.find_name(args.name)
+    if node is None:
+        raise Stop(f"there is no node named {args.name} in {network.name}")
+    print(f"Revoking takes every role from {node['name']} (node {node['id']}), for a lost or stolen board. "
+          f"Other nodes stop accepting it once they hear the new record.")
+    if not args.yes:
+        if not interactive():
+            raise Stop("add --yes to revoke without a question")
+        if ask("Revoke? [y/N]", "n").lower() not in ("y", "yes"):
+            raise Stop("nothing changed")
+    node = sign_new_roles(network, args.name, [])
+    if node is None:
+        return
+    print(f"Signed the revocation (version {node['version']}).")
+    deliver(network, boards_of(network, args.port))
+
+
+def sync(args):
+    network = existing_network(args.network)
+    boards = boards_of(network, args.port)
+    if not boards:
+        raise Stop(f"no board of {network.name} answered. Plug one in and close any Serial Monitor.")
+    deliver(network, boards, sync_names=True)
 
 
 # --- lmcp wipe -----------------------------------------------------------------
@@ -292,6 +451,32 @@ def main(argv=None):
     add_parser.add_argument("--network", help="network name, when you have more than one")
     add_parser.add_argument("--replace", action="store_true",
                             help="give this board the identity of an existing node with the same name")
+    list_parser = commands.add_parser("list", help="show the nodes of the network")
+    list_parser.add_argument("--network", help="network name, when you have more than one")
+
+    roles_parser = commands.add_parser("roles", help="change what a node does",
+                                       description="Sign a new record with other roles. It goes to the node's "
+                                                   "board if plugged in, or is broadcast through any plugged-in "
+                                                   "running node.")
+    roles_parser.add_argument("name", help="node name")
+    roles_parser.add_argument("roles", nargs="?", help="endpoint, relay, admin, comma-separated; or ground "
+                                                       "(asked when left out)")
+    roles_parser.add_argument("--port", help="serial port of the board to use (found automatically)")
+    roles_parser.add_argument("--network", help="network name, when you have more than one")
+
+    revoke_parser = commands.add_parser("revoke", help="take every role from a lost or stolen node")
+    revoke_parser.add_argument("name", help="node name")
+    revoke_parser.add_argument("--yes", action="store_true", help="revoke without asking")
+    revoke_parser.add_argument("--port", help="serial port of the board to use (found automatically)")
+    revoke_parser.add_argument("--network", help="network name, when you have more than one")
+
+    sync_parser = commands.add_parser("sync", help="update plugged-in boards: node names and new records",
+                                      description="Send every plugged-in board of the network the current node "
+                                                  "names and its own newest record, and broadcast records that "
+                                                  "no board has yet.")
+    sync_parser.add_argument("--port", help="only this serial port")
+    sync_parser.add_argument("--network", help="network name, when you have more than one")
+
     wipe_parser = commands.add_parser("wipe", help="erase a board's identity and saved settings",
                                       description="Erase the board's saved settings (the NVS partition) "
                                                   "with esptool. The sketch stays; the board restarts "
@@ -303,7 +488,8 @@ def main(argv=None):
         parser.print_help()
         return 1
     try:
-        {"add": add, "wipe": wipe}[args.command](args)
+        {"add": add, "list": list_nodes, "roles": roles, "revoke": revoke, "sync": sync,
+         "wipe": wipe}[args.command](args)
         return 0
     except (Stop, NetworkError) as error:
         print(f"lmcp: {error}", file=sys.stderr)

@@ -477,6 +477,49 @@ void test_failed_sequence_save_sends_no_route_request() {
     TEST_ASSERT_TRUE(failed->error == LMCP::SendError::StorageFailed);
 }
 
+// What lmcp roles does: the root signs a newer record, and any node broadcasts it.
+std::vector<std::uint8_t> signedRecord(const Air& air, unsigned index, std::uint8_t roles,
+                                       std::uint16_t version, const std::uint8_t* rootPrivate) {
+    LMCP::IdentityRecord record{};
+    const auto& stored = air.platforms[index].flash.at(LMCP::storage::IDENTITY);
+    LMCP::readIdentityRecord(stored.data(), stored.size(), record);
+    record.roles = roles;
+    record.recordVersion = version;
+    std::uint8_t bytes[LMCP::IDENTITY_RECORD_SIZE]{};
+    LMCP::writeIdentityRecord(record, bytes, sizeof(bytes));
+    crypto_ed25519_sign(record.rootSignature, rootPrivate, bytes,
+                        LMCP::IDENTITY_RECORD_SIZE - LMCP::ROOT_SIGNATURE_SIZE);
+    LMCP::writeIdentityRecord(record, bytes, sizeof(bytes));
+    return std::vector<std::uint8_t>(bytes, bytes + sizeof(bytes));
+}
+
+void test_broadcast_identity_reaches_the_node_through_a_relay() {
+    Mesh mesh;
+    mesh.begin();
+    // The ground station broadcasts new roles for the drone, which only the relay hears.
+    const auto update = signedRecord(mesh.air, 0, LMCP::ROLE_RELAY | LMCP::ROLE_ENDPOINT, 2, mesh.air.rootPrivate);
+    TEST_ASSERT_TRUE(mesh.ground.broadcastIdentity(update.data(), update.size()));
+    mesh.run(3000);
+    // The drone keeps its new record, and the relay remembers the new version.
+    TEST_ASSERT_TRUE(mesh.air.platforms[0].flash[LMCP::storage::IDENTITY] == update);
+    const auto& known = mesh.air.platforms[1].flash[LMCP::storage::KNOWN];
+    const std::uint8_t entry[] = {0x00, 0x01, 0x00, 0x02, LMCP::ROLE_RELAY | LMCP::ROLE_ENDPOINT};
+    bool found = false;
+    for (std::size_t at = 0; at + 5 <= known.size(); at += 5) found |= std::memcmp(known.data() + at, entry, 5) == 0;
+    TEST_ASSERT_TRUE(found);
+
+    // The same record may be sent again. An older one, a record not signed by
+    // the root, or a wrong size is refused.
+    TEST_ASSERT_TRUE(mesh.ground.broadcastIdentity(update.data(), update.size()));
+    const auto older = signedRecord(mesh.air, 0, LMCP::ROLE_ENDPOINT, 1, mesh.air.rootPrivate);
+    TEST_ASSERT_FALSE(mesh.ground.broadcastIdentity(older.data(), older.size()));
+    std::uint8_t otherRoot[64]{}, otherPublic[32]{}, seed[32]{9};
+    crypto_ed25519_key_pair(otherRoot, otherPublic, seed);
+    const auto forged = signedRecord(mesh.air, 0, LMCP::ROLE_ENDPOINT, 3, otherRoot);
+    TEST_ASSERT_FALSE(mesh.ground.broadcastIdentity(forged.data(), forged.size()));
+    TEST_ASSERT_FALSE(mesh.ground.broadcastIdentity(update.data(), update.size() - 1));
+}
+
 void test_rejects_bad_destinations() {
     Mesh mesh;
     mesh.begin();
@@ -510,5 +553,6 @@ int main() {
     RUN_TEST(test_failed_packet_position_save_sends_nothing);
     RUN_TEST(test_failed_sequence_save_sends_no_route_request);
     RUN_TEST(test_rejects_bad_destinations);
+    RUN_TEST(test_broadcast_identity_reaches_the_node_through_a_relay);
     return UNITY_END();
 }

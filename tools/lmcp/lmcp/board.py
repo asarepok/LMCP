@@ -26,6 +26,9 @@ ERRORS = {
     "storage": "the board could not save to its flash",
     "not-provisioned": "the board is not provisioned yet",
     "unknown-command": "the board's LMCP library is too old for this tool",
+    "not-supported": "the board's sketch cannot broadcast records",
+    "not-started": "the board's node is not running (no radio?), so it cannot broadcast",
+    "refused": "the board's node refused the record (an older version, or its send queue is full)",
 }
 
 

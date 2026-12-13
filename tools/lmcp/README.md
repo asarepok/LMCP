@@ -18,6 +18,12 @@ drone is node 1. Plug in the next board and run lmcp add again.
 
 The board must be running a sketch that calls `lmcp.begin()`, such as the `BeginnerNode` example. Close the Arduino Serial Monitor first, because only one program can use the port at a time.
 
+## Supported boards
+
+`lmcp` works with **ESP32 boards** running a sketch built with LMCP's ESP32 layer (`LMCP_ESP32.h`). It has been tested on an ESP32-C3. Other ESP32 chips should work but are untested.
+
+Most commands only exchange short text lines with the board over USB serial. A board layer for another kind of board would need to answer the same lines. `lmcp wipe` is specific to ESP32 boards, because it erases the board's settings with Espressif's `esptool`.
+
 ## Install
 
 You need Python 3.9 or newer. From this folder:
@@ -46,6 +52,15 @@ lmcp add --name drone --roles endpoint --port COM5
 - `--roles` is a comma-separated list of `endpoint`, `relay` and `admin`, or `ground` for a ground station (`endpoint,admin`).
 - `--network NAME` chooses the network when you have more than one.
 - The password is read from `LMCP_PASSWORD` when there is no terminal to ask in.
+
+## Other commands
+
+- `lmcp list` shows the network's nodes, their roles, and any change not delivered yet.
+- `lmcp roles relay1 relay,endpoint` changes what a node does. The tool signs a new record and sends it to the node's own board if it is plugged in. Otherwise it broadcasts the record through any plugged-in board whose node is running. Nodes in range accept it, and each forwards it once. Without a role, it asks.
+- `lmcp revoke relay1` takes every role from a lost or stolen board. Other nodes stop accepting it once they hear the record. Because the lost board cannot be plugged in, plug in any running node of the network so the record can be broadcast.
+- `lmcp sync` updates every plugged-in board of the network. Each board gets the current node names and its own newest record, and records that no board has received yet are broadcast. Run it after adding a node so the older boards learn its name, or after a change that could not be delivered.
+
+A change that could not be delivered is kept, and `lmcp list` marks it. Nothing is lost: run `lmcp sync` when a board is plugged in.
 
 ## Start a board again
 
