@@ -58,6 +58,12 @@
 - [7. Application Transport and Reliability](#7-application-transport-and-reliability)
   - [7.1 Delivery Acknowledgement](#71-delivery-acknowledgement)
   - [7.2 Fragmentation](#72-fragmentation)
+- [8. Application Messaging](#8-application-messaging)
+  - [8.1 Message Header](#81-message-header)
+  - [8.2 Topics](#82-topics)
+  - [8.3 Requests and Responses](#83-requests-and-responses)
+  - [8.4 Subscriptions](#84-subscriptions)
+  - [8.5 Transport](#85-transport)
 ## 1. Introduction
 
 ### 1.1 Purpose
@@ -74,6 +80,8 @@ It covers sending and receiving LoRa messages, identifying and authenticating no
 
 It delivers a message payload to the application running on a node. The application decides what that payload means.
 
+[Application Messaging](#8-application-messaging) defines an optional format for requests, responses, and subscriptions carried in that payload, so that nodes running different applications can exchange them.
+
 ### 1.3 Design Principles
 
 1. **Simplicity:** The protocol MUST remain practical to build, test, and debug on an MCU.
@@ -89,6 +97,8 @@ It delivers a message payload to the application running on a node. The applicat
 Every radio participant in the mesh is a **node**.
 
 A node has a unique protocol address and participates in the network according to its authorized roles and local configuration.
+
+All nodes in a network MUST use the same radio settings: frequency, spreading factor, bandwidth, coding rate, and sync word. Nodes with different settings cannot receive each other. The deployment distributes these settings to each node together with its identity.
 
 ### 2.2 Roles
 
@@ -577,7 +587,7 @@ A `PONG` is 33 bytes: the 15-byte common header, the 2-byte body, the 4-byte enc
 | Flags | `uint8_t` | 1 byte |
 | Application data | `uint8_t[]` | Remaining body |
 
-In Flags, bit 0 is set to `1` when the sending application requests a delivery acknowledgement. Bits 1–7 are reserved and MUST be set to `0`. See [Delivery Acknowledgement](#71-delivery-acknowledgement).
+In Flags, bit 0 is set to `1` when the sending application requests a delivery acknowledgement. Bit 1 is set to `1` when the application data starts with an [application messaging header](#81-message-header). Bits 2–7 are reserved and MUST be set to `0`. See [Delivery Acknowledgement](#71-delivery-acknowledgement).
 
 `DATA` and `DATAI` MUST be sent by unicast. A node MUST discard a broadcast `DATA` or `DATAI` packet. The message type tells forwarding nodes whether to send hop acknowledgements: `DATA` uses `HACK`, while `DATAI` does not.
 
@@ -746,4 +756,104 @@ If the group acknowledgement does not arrive, the sending application can use `P
 
 LMCP does not handle fragmentation for now. Application data MUST fit in one packet. If the data is too large, the send operation MUST fail and report the error to the application. See [DATA and DATAI](#561-data-and-datai) for the encrypted-packet limit.
 
+## 8. Application Messaging
 
+Application messaging is optional. It gives applications a common way to ask another node for data and to receive a stream of updates. A node that does not implement it still forwards these packets, because they are ordinary `DATA` and `DATAI` packets.
+
+Application messaging supports two patterns:
+
+- **Request and response:** a node asks a peer for something once, and the peer answers.
+- **Subscription:** a node asks a peer to send updates on a topic at a regular interval, until the subscription ends.
+
+All messages travel in the encrypted application data of `DATA` or `DATAI`, using the session between the two nodes. Relays cannot read them. The responding application decides which authenticated peers it serves.
+
+### 8.1 Message Header
+
+When bit 1 of the [Flags](#561-data-and-datai) field is set, the application data starts with this header:
+
+| Field | Data type | Size |
+|---|---|---:|
+| Kind | `uint8_t` | 1 byte |
+| Topic | `uint16_t` | 2 bytes |
+| Token | `uint8_t` | 1 byte |
+| **Total** | | **4 bytes** |
+
+The message content follows the header. With the header, a packet can carry up to 219 bytes of content.
+
+| Kind | Value | Sent by | Token |
+|---|---:|---|---|
+| `REQUEST` | `0x01` | Requester | Chosen by the requester |
+| `RESPONSE` | `0x02` | Responder | Copied from the `REQUEST`, `SUBSCRIBE`, or `UNSUBSCRIBE` being answered |
+| `SUBSCRIBE` | `0x03` | Subscriber | Chosen by the subscriber |
+| `PUBLISH` | `0x04` | Publisher | Publish sequence number |
+| `UNSUBSCRIBE` | `0x05` | Subscriber | Chosen by the subscriber |
+
+A node MUST discard a message with any other Kind value, or one too short for its header and the fixed fields of its kind.
+
+### 8.2 Topics
+
+A topic names what a message is about, for example a battery reading or telemetry. Applications refer to topics by name. On the air, the Topic field carries a 16-bit number calculated from the name, so the name is never sent:
+
+1. Take the topic name as UTF-8 bytes. Names are case-sensitive.
+2. Calculate the 32-bit FNV-1a hash of those bytes: start with `0x811C9DC5`; for each byte, XOR the byte into the hash, then multiply by `0x01000193` modulo 2<sup>32</sup>.
+3. The Topic value is the upper 16 bits XOR the lower 16 bits of the hash.
+
+For example, the name `telemetry` has the FNV-1a hash `0xC0D0AF80`, so its Topic value is `0xC0D0 XOR 0xAF80 = 0x6F50`.
+
+Two different names can produce the same Topic value. A node MUST refuse to offer two different topic names with the same Topic value, and report the conflict locally.
+
+### 8.3 Requests and Responses
+
+A `REQUEST` asks the destination for data on a topic. Its content is defined by the application and may be empty.
+
+The responder answers with a `RESPONSE` that carries the same Topic and Token. The content of every `RESPONSE` starts with a status:
+
+| Field | Data type | Size |
+|---|---|---:|
+| Status | `uint8_t` | 1 byte |
+| Content | `uint8_t[]` | Remaining body |
+
+| Status | Value | Meaning |
+|---|---:|---|
+| OK | `0x00` | The request succeeded. The content follows. |
+| Unknown topic | `0x01` | The responder does not offer this topic. |
+| Busy | `0x02` | The responder cannot accept the request now, for example because its subscription table is full. |
+| Refused | `0x03` | The responder's application refused the request. |
+| Invalid | `0x04` | The request was malformed. |
+
+A requester matches a `RESPONSE` to its request by the responder's Node ID, Topic, and Token. It keeps a Token in use for only one outstanding request to a peer at a time.
+
+If no response arrives within the requester's wait, the requester may send a new `REQUEST` with a new Token. The responder may therefore receive the same request more than once. Applications should make requests safe to repeat; a request that must not run twice needs its own check in the application.
+
+### 8.4 Subscriptions
+
+A `SUBSCRIBE` asks the destination to publish updates on a topic. Its content is:
+
+| Field | Data type | Size |
+|---|---|---:|
+| Interval | `uint32_t` | 4 bytes |
+| Lease | `uint32_t` | 4 bytes |
+
+Interval is the requested time between updates, in milliseconds. Lease is how long the subscription lasts without renewal, in milliseconds. Both MUST be greater than `0`.
+
+The publisher answers with a `RESPONSE`. With status OK, its content after the status repeats the two fields with the values the publisher grants. The publisher MAY lengthen the interval to its own minimum and shorten the lease to its own maximum. The subscriber uses the granted values. Each deployment configures its default and maximum lease.
+
+A node holds at most one subscription for each subscriber and topic. A `SUBSCRIBE` for an existing subscription renews it: it replaces the interval and lease and starts the lease again.
+
+While the subscription lasts, the publisher sends a `PUBLISH` on the topic about once per granted interval. The Token of each `PUBLISH` is the publish sequence number for that subscription. It starts at `0` when the subscription is created, increases by one for each `PUBLISH`, and wraps from `255` to `0`. The subscriber can count gaps in the sequence to measure lost updates.
+
+A subscription ends when:
+
+- The subscriber sends `UNSUBSCRIBE` for the topic. The publisher removes the subscription and answers with a `RESPONSE` with status OK, even if no subscription existed.
+- The lease expires without renewal. The subscriber SHOULD renew after half of the granted lease, so that one lost renewal does not end the subscription.
+- The publisher cannot reach the subscriber after its `DATA` attempts fail. See [Next-Hop Failure](#64-next-hop-failure).
+
+A subscriber that receives a `PUBLISH` for a topic it is not subscribed to, for example after it restarted, SHOULD send `UNSUBSCRIBE` for that topic.
+
+### 8.5 Transport
+
+`REQUEST`, `RESPONSE`, `SUBSCRIBE`, and `UNSUBSCRIBE` SHOULD use `DATA`, so that next-hop failures are detected.
+
+`PUBLISH` SHOULD use `DATAI` to save airtime. To detect broken routes, the publisher SHOULD send every Nth `PUBLISH` of a subscription as `DATA`. The implementation chooses N.
+
+Application messages do not request delivery acknowledgements. A `RESPONSE` confirms that a request arrived, and a renewal shows the subscriber is still listening.
