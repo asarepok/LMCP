@@ -388,16 +388,16 @@ ReceiveOutcome Node::receive(const std::uint8_t* packet, std::size_t packetSize,
             outcome.check = ProcessResult::SecurityFailed;
             return outcome;
         }
-        if (duplicates_.contains(header, now)) {
-            outcome.check = ProcessResult::Repeated;
-            return outcome;
-        }
-        duplicates_.remember(header, now);
         if (ownIdentity_ != nullptr && update.identity.nodeId == nodeId_ &&
             update.identity.recordVersion > ownIdentity_->recordVersion) {
             *ownIdentity_ = update.identity;
             relayEnabled_ = (update.identity.roles & 1) != 0;
         }
+        if (duplicates_.contains(header, now)) {
+            outcome.check = ProcessResult::Repeated;
+            return outcome;
+        }
+        duplicates_.remember(header, now);
         outcome.check = ProcessResult::Accepted;
         if (header.hopLimit > 1) {
             std::memcpy(output[0].bytes, packet, packetSize);

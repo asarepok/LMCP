@@ -148,6 +148,17 @@ void test_identity_update_changes_roles_and_rejects_older_record() {
     TEST_ASSERT_TRUE(received.check == lmcp::ProcessResult::Repeated);
     TEST_ASSERT_EQUAL_UINT8(0, received.outgoingCount);
 
+    auto ownUpdate = f.bRecord;
+    ownUpdate.recordVersion = 2;
+    ownUpdate.roles = 5;
+    f.sign(ownUpdate);
+    TEST_ASSERT_TRUE(lmcp::writeModi({ownUpdate}, update.bytes + lmcp::HEADER_SIZE,
+                                      lmcp::MODI_BODY_SIZE));
+    received = f.b.receive(update.bytes, update.size, 4, false, forwarded, body, sizeof(body));
+    TEST_ASSERT_TRUE(received.check == lmcp::ProcessResult::Repeated);
+    TEST_ASSERT_EQUAL_UINT16(2, f.bRecord.recordVersion);
+    TEST_ASSERT_EQUAL_UINT8(5, f.bRecord.roles);
+
     TEST_ASSERT_EQUAL_UINT16(2, f.aRecord.recordVersion);
     auto old = f.aRecord;
     old.recordVersion = 1;
