@@ -3,7 +3,7 @@
 
 #include <cstring>
 
-namespace lmcp {
+namespace LMCP {
 
 namespace {
 
@@ -523,4 +523,4 @@ void Messenger::dropSubscriber(std::uint16_t peer) {
 
 SendError Messenger::lastSendError() const { return lastSendError_; }
 
-} // namespace lmcp
+} // namespace LMCP

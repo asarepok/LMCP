@@ -3,7 +3,7 @@
 
 #include <cstring>
 
-namespace lmcp {
+namespace LMCP {
 namespace {
 
 AuthenticationResponse signedFields(MessageType type, const std::uint8_t (&key)[X25519_KEY_SIZE],
@@ -230,4 +230,4 @@ bool AuthenticationAttempt::retryFinish(AuthO& message) const {
     return true;
 }
 
-} // namespace lmcp
+} // namespace LMCP

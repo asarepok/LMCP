@@ -13,16 +13,16 @@
 #include <cstring>
 
 namespace {
-lmcp::IdentityRecord makeRecord() {
-    lmcp::IdentityRecord record{};
+LMCP::IdentityRecord makeRecord() {
+    LMCP::IdentityRecord record{};
     record.networkId = 0x1234;
     record.nodeId = 0x5678;
     record.roles = 0x05;
     record.recordVersion = 0x9abc;
-    for (std::size_t i = 0; i < lmcp::SIGNING_PUBLIC_KEY_SIZE; ++i) {
+    for (std::size_t i = 0; i < LMCP::SIGNING_PUBLIC_KEY_SIZE; ++i) {
         record.publicSigningKey[i] = static_cast<std::uint8_t>(i);
     }
-    for (std::size_t i = 0; i < lmcp::ROOT_SIGNATURE_SIZE; ++i) {
+    for (std::size_t i = 0; i < LMCP::ROOT_SIGNATURE_SIZE; ++i) {
         record.rootSignature[i] = static_cast<std::uint8_t>(0x80 + i);
     }
     return record;
@@ -60,22 +60,22 @@ void test_authentication_exchange_prepares_matching_keys() {
         aliceRecord.publicSigningKey[i] = alicePublic[i];
         bobRecord.publicSigningKey[i] = bobPublic[i];
     }
-    auto signRecord = [&](lmcp::IdentityRecord& record) {
-        std::uint8_t bytes[lmcp::IDENTITY_RECORD_SIZE];
-        lmcp::writeIdentityRecord(record, bytes, sizeof(bytes));
+    auto signRecord = [&](LMCP::IdentityRecord& record) {
+        std::uint8_t bytes[LMCP::IDENTITY_RECORD_SIZE];
+        LMCP::writeIdentityRecord(record, bytes, sizeof(bytes));
         crypto_ed25519_sign(record.rootSignature, rootPrivate, bytes,
-                            lmcp::IDENTITY_RECORD_SIZE - lmcp::ROOT_SIGNATURE_SIZE);
+                            LMCP::IDENTITY_RECORD_SIZE - LMCP::ROOT_SIGNATURE_SIZE);
     };
     signRecord(aliceRecord); signRecord(bobRecord);
     TestRandom aliceRandom{1, 0, false}, bobRandom{90, 0, false};
-    lmcp::RandomSource aliceSource(fillTestRandom, &aliceRandom), bobSource(fillTestRandom, &bobRandom);
-    lmcp::KnownIdentity aliceEntries[2]{}, bobEntries[2]{};
-    lmcp::IdentityStore aliceStore(aliceEntries, 2), bobStore(bobEntries, 2);
-    lmcp::AuthenticationAttempt alice(aliceRecord, alicePrivate, rootPublic, aliceSource, aliceStore);
-    lmcp::AuthenticationAttempt bob(bobRecord, bobPrivate, rootPublic, bobSource, bobStore);
-    lmcp::AuthA start{};
-    lmcp::AuthRep reply{};
-    lmcp::AuthO finish{};
+    LMCP::RandomSource aliceSource(fillTestRandom, &aliceRandom), bobSource(fillTestRandom, &bobRandom);
+    LMCP::KnownIdentity aliceEntries[2]{}, bobEntries[2]{};
+    LMCP::IdentityStore aliceStore(aliceEntries, 2), bobStore(bobEntries, 2);
+    LMCP::AuthenticationAttempt alice(aliceRecord, alicePrivate, rootPublic, aliceSource, aliceStore);
+    LMCP::AuthenticationAttempt bob(bobRecord, bobPrivate, rootPublic, bobSource, bobStore);
+    LMCP::AuthA start{};
+    LMCP::AuthRep reply{};
+    LMCP::AuthO finish{};
     TEST_ASSERT_FALSE(alice.start(1, start));
     TEST_ASSERT_TRUE(alice.start(2, start));
     auto badStart = start;
@@ -100,14 +100,14 @@ void test_authentication_exchange_prepares_matching_keys() {
     TEST_ASSERT_EQUAL_HEX8_ARRAY(alice.candidateKeys().responderToInitiatorKey(),
                                 bob.candidateKeys().responderToInitiatorKey(), 16);
     TEST_ASSERT_EQUAL_HEX8_ARRAY(alice.candidateKeys().sessionValue(), bob.candidateKeys().sessionValue(), 8);
-    std::uint8_t aliceWindow[lmcp::DEFAULT_COUNTER_WINDOW_BYTES]{}, bobWindow[lmcp::DEFAULT_COUNTER_WINDOW_BYTES]{};
-    lmcp::Session aliceSession(aliceWindow, sizeof(aliceWindow)), bobSession(bobWindow, sizeof(bobWindow));
+    std::uint8_t aliceWindow[LMCP::DEFAULT_COUNTER_WINDOW_BYTES]{}, bobWindow[LMCP::DEFAULT_COUNTER_WINDOW_BYTES]{};
+    LMCP::Session aliceSession(aliceWindow, sizeof(aliceWindow)), bobSession(bobWindow, sizeof(bobWindow));
     const std::uint8_t payload[] = {0x42, 0x13};
     std::uint8_t packet[64]{}, result[4]{};
     std::size_t packetSize = 0, resultSize = 0;
     std::uint32_t counter = 99;
-    lmcp::PacketHeader ackHeader{};
-    ackHeader.messageType = static_cast<std::uint8_t>(lmcp::MessageType::ACK);
+    LMCP::PacketHeader ackHeader{};
+    ackHeader.messageType = static_cast<std::uint8_t>(LMCP::MessageType::ACK);
     ackHeader.networkId = 0x1234;
     ackHeader.sourceId = 2; ackHeader.destinationId = 1;
     ackHeader.nextHopId = 1; ackHeader.currentSenderId = 2;
@@ -132,11 +132,11 @@ void test_authentication_exchange_prepares_matching_keys() {
     TEST_ASSERT_TRUE(aliceSession.isActive());
     TEST_ASSERT_TRUE(bobSession.encrypt(payload, sizeof(payload), packet, sizeof(packet), packetSize));
     TEST_ASSERT_TRUE(aliceSession.decrypt(packet, packetSize, result, sizeof(result), resultSize, counter)
-                     == lmcp::ProtectedPacketResult::Accepted);
+                     == LMCP::ProtectedPacketResult::Accepted);
     TEST_ASSERT_EQUAL_UINT32(1, counter);
     TEST_ASSERT_TRUE(aliceSession.encrypt(payload, sizeof(payload), packet, sizeof(packet), packetSize));
     TEST_ASSERT_TRUE(bobSession.decrypt(packet, packetSize, result, sizeof(result), resultSize, counter)
-                     == lmcp::ProtectedPacketResult::Accepted);
+                     == LMCP::ProtectedPacketResult::Accepted);
     TEST_ASSERT_EQUAL_HEX8_ARRAY(payload, result, sizeof(payload));
     TEST_ASSERT_EQUAL_UINT32(0, counter);
     // A failed confirmation must not replace the old keys or reset their receive window.
@@ -144,7 +144,7 @@ void test_authentication_exchange_prepares_matching_keys() {
     std::size_t oldPacketSize = 0;
     TEST_ASSERT_TRUE(bobSession.encrypt(payload, sizeof(payload), oldPacket.data(), oldPacket.size(), oldPacketSize));
     TEST_ASSERT_TRUE(aliceSession.decrypt(oldPacket.data(), oldPacketSize, result, sizeof(result), resultSize, counter)
-                     == lmcp::ProtectedPacketResult::Accepted);
+                     == LMCP::ProtectedPacketResult::Accepted);
     TEST_ASSERT_EQUAL_UINT32(2, counter);
     TEST_ASSERT_TRUE(alice.start(2, start));
     TEST_ASSERT_TRUE(bob.respond(1, start, reply));
@@ -154,14 +154,14 @@ void test_authentication_exchange_prepares_matching_keys() {
     packet[packetSize - 1] ^= 1;
     TEST_ASSERT_FALSE(alice.confirmInitiator(aliceSession, 0x2345, packet, packetSize));
     TEST_ASSERT_TRUE(aliceSession.decrypt(oldPacket.data(), oldPacketSize, result, sizeof(result), resultSize, counter)
-                     == lmcp::ProtectedPacketResult::Repeated);
+                     == LMCP::ProtectedPacketResult::Repeated);
     packet[packetSize - 1] ^= 1;
     TEST_ASSERT_TRUE(alice.confirmInitiator(aliceSession, 0x2345, packet, packetSize));
     TEST_ASSERT_TRUE(aliceSession.decrypt(oldPacket.data(), oldPacketSize, result, sizeof(result), resultSize, counter)
-                     == lmcp::ProtectedPacketResult::Invalid);
+                     == LMCP::ProtectedPacketResult::Invalid);
     TEST_ASSERT_TRUE(aliceSession.encrypt(payload, sizeof(payload), packet, sizeof(packet), packetSize));
     TEST_ASSERT_TRUE(bobSession.decrypt(packet, packetSize, result, sizeof(result), resultSize, counter)
-                     == lmcp::ProtectedPacketResult::Accepted);
+                     == LMCP::ProtectedPacketResult::Accepted);
     TEST_ASSERT_EQUAL_UINT32(0, counter);
     TEST_ASSERT_FALSE(alice.candidateKeys().isReady());
     TEST_ASSERT_FALSE(bob.candidateKeys().isReady());
@@ -171,7 +171,7 @@ void test_authentication_exchange_prepares_matching_keys() {
     aliceRecord.recordVersion = 2;
     aliceRecord.roles = 1;
     signRecord(aliceRecord);
-    TEST_ASSERT_TRUE(bobStore.accept(aliceRecord, rootPublic, 0x1234, 1) == lmcp::IdentityResult::Accepted);
+    TEST_ASSERT_TRUE(bobStore.accept(aliceRecord, rootPublic, 0x1234, 1) == LMCP::IdentityResult::Accepted);
     TEST_ASSERT_FALSE(bob.receiveFinish(1, finish));
     TEST_ASSERT_FALSE(bob.candidateKeys().isReady());
     alice.cancel();
@@ -187,19 +187,19 @@ void test_authentication_exchange_prepares_matching_keys() {
     TEST_ASSERT_TRUE(alice.finish(2, reply, finish));
     bobRecord.recordVersion = 3;
     signRecord(bobRecord);
-    TEST_ASSERT_TRUE(aliceStore.accept(bobRecord, rootPublic, 0x1234, 2) == lmcp::IdentityResult::Accepted);
+    TEST_ASSERT_TRUE(aliceStore.accept(bobRecord, rootPublic, 0x1234, 2) == LMCP::IdentityResult::Accepted);
     TEST_ASSERT_FALSE(alice.confirmInitiator(aliceSession, 0x1234, packet, packetSize));
     TEST_ASSERT_TRUE(aliceSession.isActive());
     TEST_ASSERT_TRUE(alice.start(2, start));
     alice.cancel(); bob.cancel();
     // Both nodes start at once. Node 1 yields; node 2 continues its attempt.
-    lmcp::AuthA aliceStart{}, bobStart{};
+    LMCP::AuthA aliceStart{}, bobStart{};
     TEST_ASSERT_TRUE(alice.start(2, aliceStart));
     TEST_ASSERT_TRUE(bob.start(1, bobStart));
     auto forgedStart = bobStart;
     forgedStart.identity.rootSignature[0] ^= 1;
     TEST_ASSERT_FALSE(alice.respond(2, forgedStart, reply));
-    lmcp::AuthA stillWaiting{};
+    LMCP::AuthA stillWaiting{};
     TEST_ASSERT_FALSE(alice.start(2, stillWaiting));
     aliceRecord.networkId ^= 1;
     TEST_ASSERT_FALSE(alice.respond(2, bobStart, reply));
@@ -208,24 +208,24 @@ void test_authentication_exchange_prepares_matching_keys() {
     TEST_ASSERT_TRUE(alice.respond(2, bobStart, reply));
     TEST_ASSERT_TRUE(bob.finish(1, reply, finish));
     TEST_ASSERT_TRUE(alice.receiveFinish(2, finish));
-    lmcp::PacketHeader collisionAck{};
-    collisionAck.messageType = static_cast<std::uint8_t>(lmcp::MessageType::ACK);
+    LMCP::PacketHeader collisionAck{};
+    collisionAck.messageType = static_cast<std::uint8_t>(LMCP::MessageType::ACK);
     collisionAck.networkId = 0x1234;
     collisionAck.sourceId = 1; collisionAck.destinationId = 2;
     collisionAck.nextHopId = 2; collisionAck.currentSenderId = 1;
     collisionAck.hopLimit = 1; collisionAck.packetId = 10;
     TEST_ASSERT_TRUE(alice.confirmResponder(aliceSession, collisionAck, 0x3456, packet, sizeof(packet), packetSize));
     TEST_ASSERT_TRUE(bob.confirmInitiator(bobSession, 0x3456, packet, packetSize));
-    lmcp::PacketHeader dataHeader{};
-    dataHeader.messageType = static_cast<std::uint8_t>(lmcp::MessageType::DATA);
+    LMCP::PacketHeader dataHeader{};
+    dataHeader.messageType = static_cast<std::uint8_t>(LMCP::MessageType::DATA);
     dataHeader.networkId = 0x1234;
     dataHeader.sourceId = 2; dataHeader.destinationId = 1;
     dataHeader.nextHopId = 1; dataHeader.currentSenderId = 2;
     dataHeader.hopLimit = 1; dataHeader.packetId = 11;
-    TEST_ASSERT_TRUE(lmcp::writeHeader(dataHeader, packet, sizeof(packet)));
+    TEST_ASSERT_TRUE(LMCP::writeHeader(dataHeader, packet, sizeof(packet)));
     TEST_ASSERT_TRUE(bobSession.encrypt(payload, sizeof(payload), packet, sizeof(packet), packetSize));
     TEST_ASSERT_TRUE(aliceSession.decrypt(packet, packetSize, result, sizeof(result), resultSize, counter)
-                     == lmcp::ProtectedPacketResult::Accepted);
+                     == LMCP::ProtectedPacketResult::Accepted);
     TEST_ASSERT_EQUAL_HEX8_ARRAY(payload, result, sizeof(payload));
 
     // A lost authentication ACK causes the initiator to resend the same AUTHO.
@@ -239,7 +239,7 @@ void test_authentication_exchange_prepares_matching_keys() {
     std::array<std::uint8_t, 128> firstAuthAck{};
     std::memcpy(firstAuthAck.data(), packet, packetSize);
     const std::size_t firstAuthAckSize = packetSize;
-    lmcp::AuthO retry{};
+    LMCP::AuthO retry{};
     TEST_ASSERT_TRUE(alice.retryFinish(retry));
     TEST_ASSERT_EQUAL_MEMORY(&finish, &retry, sizeof(finish));
     auto invalidStart = start;
@@ -253,27 +253,27 @@ void test_authentication_exchange_prepares_matching_keys() {
     TEST_ASSERT_TRUE(alice.confirmInitiator(aliceSession, 0x4567, packet, packetSize));
     TEST_ASSERT_FALSE(alice.confirmInitiator(aliceSession, 0x4567, firstAuthAck.data(), firstAuthAckSize));
 
-    lmcp::PacketIdAllocator ackIds;
+    LMCP::PacketIdAllocator ackIds;
     TEST_ASSERT_TRUE(ackIds.start(0, 0));
-    lmcp::PacketHeader delivered{};
-    delivered.messageType = static_cast<std::uint8_t>(lmcp::MessageType::DATA);
+    LMCP::PacketHeader delivered{};
+    delivered.messageType = static_cast<std::uint8_t>(LMCP::MessageType::DATA);
     delivered.networkId = 0x1234;
     delivered.sourceId = 1;
     delivered.destinationId = 2;
     delivered.packetId = 0x3456;
-    TEST_ASSERT_TRUE(lmcp::makeDeliveryAck(delivered, 2, 1, 3, ackIds, 0,
+    TEST_ASSERT_TRUE(LMCP::makeDeliveryAck(delivered, 2, 1, 3, ackIds, 0,
         bobSession, packet, sizeof(packet), packetSize));
-    lmcp::PacketHeader deliveryAck{};
-    TEST_ASSERT_TRUE(lmcp::readHeader(packet, packetSize, deliveryAck));
+    LMCP::PacketHeader deliveryAck{};
+    TEST_ASSERT_TRUE(LMCP::readHeader(packet, packetSize, deliveryAck));
     TEST_ASSERT_TRUE(aliceSession.decrypt(packet, packetSize, result, sizeof(result), resultSize, counter)
-                     == lmcp::ProtectedPacketResult::Accepted);
-    TEST_ASSERT_TRUE(lmcp::matchesDeliveryAck(delivered, deliveryAck, result, resultSize));
+                     == LMCP::ProtectedPacketResult::Accepted);
+    TEST_ASSERT_TRUE(LMCP::matchesDeliveryAck(delivered, deliveryAck, result, resultSize));
 
     // A session tag cannot authorize a packet that names a different source node.
-    lmcp::DuplicateRecord receivedRecords[2]{};
-    lmcp::DuplicateCache receivedCache(receivedRecords, 2, 100);
-    lmcp::PacketHeader dataPacket{};
-    dataPacket.messageType = static_cast<std::uint8_t>(lmcp::MessageType::DATA);
+    LMCP::DuplicateRecord receivedRecords[2]{};
+    LMCP::DuplicateCache receivedCache(receivedRecords, 2, 100);
+    LMCP::PacketHeader dataPacket{};
+    dataPacket.messageType = static_cast<std::uint8_t>(LMCP::MessageType::DATA);
     dataPacket.networkId = 0x1234;
     dataPacket.sourceId = 3;
     dataPacket.destinationId = 1;
@@ -282,22 +282,22 @@ void test_authentication_exchange_prepares_matching_keys() {
     dataPacket.hopLimit = 2;
     dataPacket.packetId = 0x3457;
     const std::uint8_t dataBody[] = {1, 0x42};
-    TEST_ASSERT_TRUE(lmcp::writeHeader(dataPacket, packet, sizeof(packet)));
+    TEST_ASSERT_TRUE(LMCP::writeHeader(dataPacket, packet, sizeof(packet)));
     TEST_ASSERT_TRUE(bobSession.encrypt(dataBody, sizeof(dataBody), packet, sizeof(packet), packetSize));
-    lmcp::PacketHeader checked{};
-    TEST_ASSERT_TRUE(lmcp::processReceivedPacket(packet, packetSize, 0x1234, 1, 1,
+    LMCP::PacketHeader checked{};
+    TEST_ASSERT_TRUE(LMCP::processReceivedPacket(packet, packetSize, 0x1234, 1, 1,
         receivedCache, &aliceSession, nullptr, nullptr, checked, result, sizeof(result), resultSize)
-        == lmcp::ProcessResult::SecurityFailed);
+        == LMCP::ProcessResult::SecurityFailed);
     TEST_ASSERT_FALSE(receivedCache.contains(dataPacket, 1));
     dataPacket.sourceId = 2;
-    TEST_ASSERT_TRUE(lmcp::writeHeader(dataPacket, packet, sizeof(packet)));
+    TEST_ASSERT_TRUE(LMCP::writeHeader(dataPacket, packet, sizeof(packet)));
     TEST_ASSERT_TRUE(bobSession.encrypt(dataBody, sizeof(dataBody), packet, sizeof(packet), packetSize));
-    TEST_ASSERT_TRUE(lmcp::processReceivedPacket(packet, packetSize, 0x1234, 1, 2,
+    TEST_ASSERT_TRUE(LMCP::processReceivedPacket(packet, packetSize, 0x1234, 1, 2,
         receivedCache, &aliceSession, nullptr, nullptr, checked, result, sizeof(result), resultSize)
-        == lmcp::ProcessResult::Accepted);
-    TEST_ASSERT_TRUE(lmcp::processReceivedPacket(packet, packetSize, 0x1234, 1, 3,
+        == LMCP::ProcessResult::Accepted);
+    TEST_ASSERT_TRUE(LMCP::processReceivedPacket(packet, packetSize, 0x1234, 1, 3,
         receivedCache, &aliceSession, nullptr, nullptr, checked, result, sizeof(result), resultSize)
-        == lmcp::ProcessResult::Repeated);
+        == LMCP::ProcessResult::Repeated);
 
     TEST_ASSERT_TRUE(aliceSession.setExpiry(100));
     TEST_ASSERT_FALSE(aliceSession.expireIfDue(99));

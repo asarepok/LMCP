@@ -7,7 +7,7 @@
 #include <cstring>
 #include <limits>
 
-namespace lmcp {
+namespace LMCP {
 
 SendCounter::SendCounter(std::uint32_t first) : next_(first), exhausted_(false) {}
 
@@ -528,4 +528,4 @@ bool Session::matchesAuthenticationFinish(std::uint16_t peerId, std::uint16_t pa
            std::memcmp(authenticationFinish_, autho, sizeof(authenticationFinish_)) == 0;
 }
 
-} // namespace lmcp
+} // namespace LMCP

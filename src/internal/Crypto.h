@@ -18,7 +18,7 @@
 // error that names the setting to enable. Both backends produce identical
 // bytes, so nodes built on different board packages interoperate.
 
-namespace lmcp {
+namespace LMCP {
 namespace crypto {
 
 constexpr std::size_t AES_KEY_SIZE = 16;
@@ -55,4 +55,4 @@ bool ccmDecrypt(const std::uint8_t (&key)[AES_KEY_SIZE],
                 const std::uint8_t (&tag)[CCM_TAG_SIZE], std::uint8_t* plaintext);
 
 } // namespace crypto
-} // namespace lmcp
+} // namespace LMCP

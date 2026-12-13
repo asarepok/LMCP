@@ -22,20 +22,20 @@ bool fillRandom(void* context, std::uint8_t* output, std::size_t size) {
     return true;
 }
 
-lmcp::IdentityRecord makeRecord(std::uint16_t nodeId, const std::uint8_t* publicKey) {
-    lmcp::IdentityRecord record{};
+LMCP::IdentityRecord makeRecord(std::uint16_t nodeId, const std::uint8_t* publicKey) {
+    LMCP::IdentityRecord record{};
     record.networkId = 0x1234;
     record.nodeId = nodeId;
     record.recordVersion = 1;
-    std::memcpy(record.publicSigningKey, publicKey, lmcp::SIGNING_PUBLIC_KEY_SIZE);
+    std::memcpy(record.publicSigningKey, publicKey, LMCP::SIGNING_PUBLIC_KEY_SIZE);
     return record;
 }
 
-void signRecord(lmcp::IdentityRecord& record, const std::uint8_t* rootPrivate) {
-    std::uint8_t bytes[lmcp::IDENTITY_RECORD_SIZE];
-    lmcp::writeIdentityRecord(record, bytes, sizeof(bytes));
+void signRecord(LMCP::IdentityRecord& record, const std::uint8_t* rootPrivate) {
+    std::uint8_t bytes[LMCP::IDENTITY_RECORD_SIZE];
+    LMCP::writeIdentityRecord(record, bytes, sizeof(bytes));
     crypto_ed25519_sign(record.rootSignature, rootPrivate, bytes,
-                        lmcp::IDENTITY_RECORD_SIZE - lmcp::ROOT_SIGNATURE_SIZE);
+                        LMCP::IDENTITY_RECORD_SIZE - LMCP::ROOT_SIGNATURE_SIZE);
 }
 
 void writeId(std::uint8_t* bytes, std::uint16_t value) {
@@ -43,11 +43,11 @@ void writeId(std::uint8_t* bytes, std::uint16_t value) {
     bytes[1] = static_cast<std::uint8_t>(value);
 }
 
-std::vector<std::uint8_t> plainPacket(lmcp::MessageType type, std::uint16_t source,
+std::vector<std::uint8_t> plainPacket(LMCP::MessageType type, std::uint16_t source,
                                       std::uint16_t destination, std::uint16_t nextHop,
                                       std::uint16_t currentSender, std::uint16_t packetId,
                                       const std::uint8_t* body, std::size_t bodySize) {
-    lmcp::PacketHeader header{};
+    LMCP::PacketHeader header{};
     header.messageType = static_cast<std::uint8_t>(type);
     header.networkId = 0x1234;
     header.sourceId = source;
@@ -56,10 +56,10 @@ std::vector<std::uint8_t> plainPacket(lmcp::MessageType type, std::uint16_t sour
     header.currentSenderId = currentSender;
     header.hopLimit = 3;
     header.packetId = packetId;
-    std::vector<std::uint8_t> packet(lmcp::HEADER_SIZE + bodySize);
-    if (!lmcp::writeHeader(header, packet.data(), packet.size()) ||
+    std::vector<std::uint8_t> packet(LMCP::HEADER_SIZE + bodySize);
+    if (!LMCP::writeHeader(header, packet.data(), packet.size()) ||
         (bodySize != 0 && body == nullptr)) return {};
-    if (bodySize != 0) std::memcpy(packet.data() + lmcp::HEADER_SIZE, body, bodySize);
+    if (bodySize != 0) std::memcpy(packet.data() + LMCP::HEADER_SIZE, body, bodySize);
     return packet;
 }
 
@@ -110,40 +110,40 @@ int main() {
     signRecord(aliceRecord, rootPrivate);
     signRecord(bobRecord, rootPrivate);
     TestRandom aliceRandom{1}, bobRandom{90};
-    lmcp::RandomSource aliceSource(fillRandom, &aliceRandom), bobSource(fillRandom, &bobRandom);
-    lmcp::KnownIdentity aliceEntries[2]{}, bobEntries[2]{};
-    lmcp::IdentityStore aliceStore(aliceEntries, 2), bobStore(bobEntries, 2);
-    lmcp::AuthenticationAttempt alice(aliceRecord, alicePrivate, rootPublic, aliceSource, aliceStore);
-    lmcp::AuthenticationAttempt bob(bobRecord, bobPrivate, rootPublic, bobSource, bobStore);
+    LMCP::RandomSource aliceSource(fillRandom, &aliceRandom), bobSource(fillRandom, &bobRandom);
+    LMCP::KnownIdentity aliceEntries[2]{}, bobEntries[2]{};
+    LMCP::IdentityStore aliceStore(aliceEntries, 2), bobStore(bobEntries, 2);
+    LMCP::AuthenticationAttempt alice(aliceRecord, alicePrivate, rootPublic, aliceSource, aliceStore);
+    LMCP::AuthenticationAttempt bob(bobRecord, bobPrivate, rootPublic, bobSource, bobStore);
 
-    lmcp::AuthA authA{};
-    lmcp::AuthRep authRep{};
-    lmcp::AuthO authO{};
+    LMCP::AuthA authA{};
+    LMCP::AuthRep authRep{};
+    LMCP::AuthO authO{};
     if (!alice.start(3, authA) || !bob.respond(1, authA, authRep) ||
         !alice.finish(3, authRep, authO) || !bob.receiveFinish(1, authO)) return 1;
 
-    std::uint8_t aliceWindow[lmcp::DEFAULT_COUNTER_WINDOW_BYTES]{}, bobWindow[lmcp::DEFAULT_COUNTER_WINDOW_BYTES]{};
-    lmcp::Session aliceSession(aliceWindow, sizeof(aliceWindow)), bobSession(bobWindow, sizeof(bobWindow));
-    lmcp::PacketHeader ackHeader{};
-    ackHeader.messageType = static_cast<std::uint8_t>(lmcp::MessageType::ACK);
+    std::uint8_t aliceWindow[LMCP::DEFAULT_COUNTER_WINDOW_BYTES]{}, bobWindow[LMCP::DEFAULT_COUNTER_WINDOW_BYTES]{};
+    LMCP::Session aliceSession(aliceWindow, sizeof(aliceWindow)), bobSession(bobWindow, sizeof(bobWindow));
+    LMCP::PacketHeader ackHeader{};
+    ackHeader.messageType = static_cast<std::uint8_t>(LMCP::MessageType::ACK);
     ackHeader.networkId = 0x1234;
     ackHeader.sourceId = 3; ackHeader.destinationId = 1;
     ackHeader.nextHopId = 2; ackHeader.currentSenderId = 3;
     ackHeader.hopLimit = 3; ackHeader.packetId = 0x103;
-    std::uint8_t ackPacket[lmcp::MAX_PACKET_SIZE]{};
+    std::uint8_t ackPacket[LMCP::MAX_PACKET_SIZE]{};
     std::size_t ackSize = 0;
     if (!bob.confirmResponder(bobSession, ackHeader, 0x102, ackPacket, sizeof(ackPacket), ackSize)) return 1;
 
-    std::uint8_t authABody[lmcp::AUTHA_BODY_SIZE], authRepBody[lmcp::AUTHREP_BODY_SIZE], authOBody[lmcp::AUTHO_BODY_SIZE];
-    if (!lmcp::writeAuthA(authA, authABody, sizeof(authABody)) ||
-        !lmcp::writeAuthRep(authRep, authRepBody, sizeof(authRepBody)) ||
-        !lmcp::writeAuthO(authO, authOBody, sizeof(authOBody))) return 1;
+    std::uint8_t authABody[LMCP::AUTHA_BODY_SIZE], authRepBody[LMCP::AUTHREP_BODY_SIZE], authOBody[LMCP::AUTHO_BODY_SIZE];
+    if (!LMCP::writeAuthA(authA, authABody, sizeof(authABody)) ||
+        !LMCP::writeAuthRep(authRep, authRepBody, sizeof(authRepBody)) ||
+        !LMCP::writeAuthO(authO, authOBody, sizeof(authOBody))) return 1;
     std::vector<Event> events;
-    emitPath(plainPacket(lmcp::MessageType::AUTHA, 1, 3, 2, 1, 0x100,
+    emitPath(plainPacket(LMCP::MessageType::AUTHA, 1, 3, 2, 1, 0x100,
                          authABody, sizeof(authABody)), true, events);
-    emitPath(plainPacket(lmcp::MessageType::AUTHREP, 3, 1, 2, 3, 0x101,
+    emitPath(plainPacket(LMCP::MessageType::AUTHREP, 3, 1, 2, 3, 0x101,
                          authRepBody, sizeof(authRepBody)), false, events);
-    emitPath(plainPacket(lmcp::MessageType::AUTHO, 1, 3, 2, 1, 0x102,
+    emitPath(plainPacket(LMCP::MessageType::AUTHO, 1, 3, 2, 1, 0x102,
                          authOBody, sizeof(authOBody)), true, events);
     events.push_back({2, 2, 1, std::vector<std::uint8_t>(ackPacket, ackPacket + ackSize)});
     auto ackForwarded = events.back().packet;

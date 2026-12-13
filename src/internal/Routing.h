@@ -3,7 +3,7 @@
 #include "Messages.h"
 #include "PacketProcessor.h"
 
-namespace lmcp {
+namespace LMCP {
 
 enum class RouteType : std::uint8_t { Dynamic, Static };
 enum class RouteFailure : std::uint8_t { None, Dynamic, Static };
@@ -137,4 +137,4 @@ bool forwardUnicast(const std::uint8_t* received, std::size_t packetSize,
                     const RoutingTable& routes, std::uint8_t* output,
                     std::size_t capacity);
 
-} // namespace lmcp
+} // namespace LMCP

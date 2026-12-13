@@ -5,7 +5,7 @@
 #include <cstring>
 #include <limits>
 
-namespace lmcp {
+namespace LMCP {
 
 RoutingTable::RoutingTable(RouteEntry* entries, std::size_t capacity)
     : entries_(entries), capacity_(entries == nullptr ? 0 : capacity) { clear(); }
@@ -372,4 +372,4 @@ bool forwardUnicast(const std::uint8_t* received, std::size_t packetSize,
     return writeHeader(forward, output, packetSize);
 }
 
-} // namespace lmcp
+} // namespace LMCP

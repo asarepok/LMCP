@@ -18,26 +18,26 @@ bool randomBytes(void* context, std::uint8_t* output, std::size_t size) {
 bool saveSequence(void*, std::uint32_t) { return true; }
 
 struct Recorded {
-    lmcp::MessageEvent event;
-    std::uint8_t content[lmcp::MAX_MESSAGE_CONTENT_SIZE];
+    LMCP::MessageEvent event;
+    std::uint8_t content[LMCP::MAX_MESSAGE_CONTENT_SIZE];
 };
 
 struct Events {
     Recorded list[32];
     std::size_t count = 0;
-    const Recorded* last(lmcp::MessageEventType type) const {
+    const Recorded* last(LMCP::MessageEventType type) const {
         for (std::size_t i = count; i > 0; --i)
             if (list[i - 1].event.type == type) return &list[i - 1];
         return nullptr;
     }
-    std::size_t number(lmcp::MessageEventType type) const {
+    std::size_t number(LMCP::MessageEventType type) const {
         std::size_t n = 0;
         for (std::size_t i = 0; i < count; ++i) n += list[i].event.type == type;
         return n;
     }
 };
 
-void record(void* context, const lmcp::MessageEvent& event) {
+void record(void* context, const LMCP::MessageEvent& event) {
     auto& events = *static_cast<Events*>(context);
     if (events.count == 32) return;
     Recorded& entry = events.list[events.count++];
@@ -55,39 +55,39 @@ struct Endpoint {
 
 struct Queued {
     unsigned from;
-    lmcp::OutgoingPacket packet;
+    LMCP::OutgoingPacket packet;
 };
 
 // Two nodes in direct range, A (1) and B (2), each with a messenger.
 struct Network {
     std::uint8_t rootPrivate[64]{}, rootPublic[32]{};
     std::uint8_t keys[2][64]{};
-    lmcp::IdentityRecord records[2]{};
+    LMCP::IdentityRecord records[2]{};
     std::uint8_t randomByte[2] = {1, 91};
-    lmcp::RandomSource aRandom{randomBytes, &randomByte[0]}, bRandom{randomBytes, &randomByte[1]};
-    lmcp::KnownIdentity known[2][2]{};
-    lmcp::IdentityStore aStore{known[0], 2}, bStore{known[1], 2};
-    lmcp::AuthenticationAttempt aAuth{records[0], keys[0], rootPublic, aRandom, aStore};
-    lmcp::AuthenticationAttempt bAuth{records[1], keys[1], rootPublic, bRandom, bStore};
+    LMCP::RandomSource aRandom{randomBytes, &randomByte[0]}, bRandom{randomBytes, &randomByte[1]};
+    LMCP::KnownIdentity known[2][2]{};
+    LMCP::IdentityStore aStore{known[0], 2}, bStore{known[1], 2};
+    LMCP::AuthenticationAttempt aAuth{records[0], keys[0], rootPublic, aRandom, aStore};
+    LMCP::AuthenticationAttempt bAuth{records[1], keys[1], rootPublic, bRandom, bStore};
     std::uint8_t windows[2][4]{};
-    lmcp::Session aSession{windows[0], 4}, bSession{windows[1], 4};
-    lmcp::RouteEntry routes[2][2]{};
-    lmcp::DuplicateRecord seen[2][32]{};
-    lmcp::Node a{1, 0x1234, 2, routes[0], 2, seen[0], 32, 1000, 0,
+    LMCP::Session aSession{windows[0], 4}, bSession{windows[1], 4};
+    LMCP::RouteEntry routes[2][2]{};
+    LMCP::DuplicateRecord seen[2][32]{};
+    LMCP::Node a{1, 0x1234, 2, routes[0], 2, seen[0], 32, 1000, 0,
                  saveSequence, nullptr, &aSession, 1, nullptr, nullptr, &aAuth,
                  &aStore, rootPublic, &records[0]};
-    lmcp::Node b{2, 0x1234, 2, routes[1], 2, seen[1], 32, 1000, 0,
+    LMCP::Node b{2, 0x1234, 2, routes[1], 2, seen[1], 32, 1000, 0,
                  saveSequence, nullptr, &bSession, 1, nullptr, nullptr, &bAuth,
                  &bStore, rootPublic, &records[1]};
-    lmcp::Node* nodes[2] = {&a, &b};
+    LMCP::Node* nodes[2] = {&a, &b};
 
     Endpoint endpoints[2] = {{this, 0}, {this, 1}};
     Events events[2];
-    lmcp::OfferedTopic topics[2][3]{};
-    lmcp::OutstandingRequest requests[2][2]{};
-    lmcp::PublisherSubscription published[2][1]{};
-    lmcp::SubscriberSubscription subscribed[2][2]{};
-    lmcp::Messenger* messengers[2] = {nullptr, nullptr};
+    LMCP::OfferedTopic topics[2][3]{};
+    LMCP::OutstandingRequest requests[2][2]{};
+    LMCP::PublisherSubscription published[2][1]{};
+    LMCP::SubscriberSubscription subscribed[2][2]{};
+    LMCP::Messenger* messengers[2] = {nullptr, nullptr};
 
     Queued queue[16];
     std::size_t queued = 0;
@@ -95,7 +95,7 @@ struct Network {
     unsigned dropData[2] = {0, 0};
     unsigned dataSent[2] = {0, 0};
     unsigned dataiSent[2] = {0, 0};
-    lmcp::OutgoingPacket lastSent[2]{};
+    LMCP::OutgoingPacket lastSent[2]{};
 
     Network() {
         std::uint8_t rootSeed[32]{}, seeds[2][32]{};
@@ -106,13 +106,13 @@ struct Network {
             crypto_ed25519_key_pair(keys[i], publicKey, seeds[i]);
             records[i].networkId = 0x1234;
             records[i].nodeId = static_cast<std::uint16_t>(i + 1);
-            records[i].roles = lmcp::ROLE_ENDPOINT;
+            records[i].roles = LMCP::ROLE_ENDPOINT;
             records[i].recordVersion = 1;
             std::memcpy(records[i].publicSigningKey, publicKey, 32);
-            std::uint8_t bytes[lmcp::IDENTITY_RECORD_SIZE]{};
-            lmcp::writeIdentityRecord(records[i], bytes, sizeof(bytes));
+            std::uint8_t bytes[LMCP::IDENTITY_RECORD_SIZE]{};
+            LMCP::writeIdentityRecord(records[i], bytes, sizeof(bytes));
             crypto_ed25519_sign(records[i].rootSignature, rootPrivate, bytes,
-                                lmcp::IDENTITY_RECORD_SIZE - lmcp::ROOT_SIGNATURE_SIZE);
+                                LMCP::IDENTITY_RECORD_SIZE - LMCP::ROOT_SIGNATURE_SIZE);
         }
         a.routes().acceptDynamic(2, 2, 1, 1);
         b.routes().acceptDynamic(1, 1, 1, 1);
@@ -120,7 +120,7 @@ struct Network {
         b.start(0, 0);
     }
 
-    void push(unsigned from, const lmcp::OutgoingPacket& packet) {
+    void push(unsigned from, const LMCP::OutgoingPacket& packet) {
         TEST_ASSERT_TRUE(queued < 16);
         queue[queued++] = {from, packet};
     }
@@ -131,17 +131,17 @@ struct Network {
             const Queued item = queue[0];
             for (std::size_t i = 1; i < queued; ++i) queue[i - 1] = queue[i];
             --queued;
-            lmcp::PacketHeader header{};
-            TEST_ASSERT_TRUE(lmcp::readHeader(item.packet.bytes, item.packet.size, header));
-            const bool data = header.messageType == static_cast<std::uint8_t>(lmcp::MessageType::DATA) ||
-                header.messageType == static_cast<std::uint8_t>(lmcp::MessageType::DATAI);
+            LMCP::PacketHeader header{};
+            TEST_ASSERT_TRUE(LMCP::readHeader(item.packet.bytes, item.packet.size, header));
+            const bool data = header.messageType == static_cast<std::uint8_t>(LMCP::MessageType::DATA) ||
+                header.messageType == static_cast<std::uint8_t>(LMCP::MessageType::DATAI);
             if (data && dropData[item.from] != 0) {
                 --dropData[item.from];
                 continue;
             }
             const unsigned to = 1 - item.from;
-            lmcp::OutgoingPacket output[2]{};
-            std::uint8_t plain[lmcp::MAX_ENCRYPTED_BODY_SIZE]{};
+            LMCP::OutgoingPacket output[2]{};
+            std::uint8_t plain[LMCP::MAX_ENCRYPTED_BODY_SIZE]{};
             const auto outcome = nodes[to]->receive(item.packet.bytes, item.packet.size, now,
                                                     false, output, plain, sizeof(plain));
             for (unsigned i = 0; i < outcome.outgoingCount; ++i) push(to, output[i]);
@@ -151,7 +151,7 @@ struct Network {
     }
 
     void authenticate() {
-        lmcp::OutgoingPacket start{};
+        LMCP::OutgoingPacket start{};
         TEST_ASSERT_TRUE(a.beginAuthentication(2, 0, start));
         push(0, start);
         pump(1);
@@ -160,12 +160,12 @@ struct Network {
     }
 };
 
-bool transmit(void* context, const lmcp::OutgoingPacket& packet) {
+bool transmit(void* context, const LMCP::OutgoingPacket& packet) {
     auto& endpoint = *static_cast<Endpoint*>(context);
     Network& network = *endpoint.network;
-    lmcp::PacketHeader header{};
-    lmcp::readHeader(packet.bytes, packet.size, header);
-    if (header.messageType == static_cast<std::uint8_t>(lmcp::MessageType::DATA))
+    LMCP::PacketHeader header{};
+    LMCP::readHeader(packet.bytes, packet.size, header);
+    if (header.messageType == static_cast<std::uint8_t>(LMCP::MessageType::DATA))
         ++network.dataSent[endpoint.index];
     else
         ++network.dataiSent[endpoint.index];
@@ -175,20 +175,20 @@ bool transmit(void* context, const lmcp::OutgoingPacket& packet) {
     return true;
 }
 
-lmcp::ResponseStatus battery(void*, std::uint16_t, const std::uint8_t*, std::size_t,
+LMCP::ResponseStatus battery(void*, std::uint16_t, const std::uint8_t*, std::size_t,
                              std::uint8_t* reply, std::size_t capacity, std::size_t& size) {
-    if (capacity < 2) return lmcp::ResponseStatus::Refused;
+    if (capacity < 2) return LMCP::ResponseStatus::Refused;
     reply[0] = 0x0f;
     reply[1] = 0xa0;
     size = 2;
-    return lmcp::ResponseStatus::Ok;
+    return LMCP::ResponseStatus::Ok;
 }
 
-lmcp::ResponseStatus refuse(void*, std::uint16_t, const std::uint8_t*, std::size_t,
+LMCP::ResponseStatus refuse(void*, std::uint16_t, const std::uint8_t*, std::size_t,
                             std::uint8_t* reply, std::size_t, std::size_t& size) {
     reply[0] = 0xee;
     size = 1;
-    return lmcp::ResponseStatus::Refused;
+    return LMCP::ResponseStatus::Refused;
 }
 
 bool telemetry(void* context, std::uint16_t, std::uint8_t* update, std::size_t capacity,
@@ -200,8 +200,8 @@ bool telemetry(void* context, std::uint16_t, std::uint8_t* update, std::size_t c
     return true;
 }
 
-lmcp::MessengerSettings settings() {
-    lmcp::MessengerSettings s = lmcp::defaultMessengerSettings();
+LMCP::MessengerSettings settings() {
+    LMCP::MessengerSettings s = LMCP::defaultMessengerSettings();
     s.responseWait = 500;
     s.defaultLease = 4000;
     s.maximumLease = 3000;
@@ -211,7 +211,7 @@ lmcp::MessengerSettings settings() {
 }
 
 struct Messengers {
-    lmcp::Messenger a, b;
+    LMCP::Messenger a, b;
     explicit Messengers(Network& n)
         : a(n.a, transmit, &n.endpoints[0], record, &n.events[0], n.topics[0], 3,
             n.requests[0], 2, n.published[0], 1, n.subscribed[0], 2, settings()),
@@ -234,28 +234,28 @@ void test_request_gets_response_and_status() {
     // A different spelling of the name reaches the same topic.
     TEST_ASSERT_TRUE(m.a.request(2, "Battery", nullptr, 0, 10));
     n.pump(11);
-    const Recorded* answer = n.events[0].last(lmcp::MessageEventType::Response);
+    const Recorded* answer = n.events[0].last(LMCP::MessageEventType::Response);
     TEST_ASSERT_NOT_NULL(answer);
-    TEST_ASSERT_TRUE(answer->event.status == lmcp::ResponseStatus::Ok);
+    TEST_ASSERT_TRUE(answer->event.status == LMCP::ResponseStatus::Ok);
     TEST_ASSERT_EQUAL_UINT16(2, answer->event.peer);
-    TEST_ASSERT_EQUAL_HEX16(lmcp::topicId("battery"), answer->event.topic);
+    TEST_ASSERT_EQUAL_HEX16(LMCP::topicId("battery"), answer->event.topic);
     TEST_ASSERT_EQUAL_UINT(2, answer->event.size);
     TEST_ASSERT_EQUAL_HEX8(0x0f, answer->content[0]);
     TEST_ASSERT_EQUAL_HEX8(0xa0, answer->content[1]);
 
     TEST_ASSERT_TRUE(m.a.request(2, "altitude", nullptr, 0, 20));
     n.pump(21);
-    answer = n.events[0].last(lmcp::MessageEventType::Response);
-    TEST_ASSERT_TRUE(answer->event.status == lmcp::ResponseStatus::UnknownTopic);
+    answer = n.events[0].last(LMCP::MessageEventType::Response);
+    TEST_ASSERT_TRUE(answer->event.status == LMCP::ResponseStatus::UnknownTopic);
     TEST_ASSERT_EQUAL_UINT(0, answer->event.size);
 
     // A refused request carries no content, even if the handler wrote some.
     TEST_ASSERT_TRUE(m.a.request(2, "secret", nullptr, 0, 30));
     n.pump(31);
-    answer = n.events[0].last(lmcp::MessageEventType::Response);
-    TEST_ASSERT_TRUE(answer->event.status == lmcp::ResponseStatus::Refused);
+    answer = n.events[0].last(LMCP::MessageEventType::Response);
+    TEST_ASSERT_TRUE(answer->event.status == LMCP::ResponseStatus::Refused);
     TEST_ASSERT_EQUAL_UINT(0, answer->event.size);
-    TEST_ASSERT_EQUAL_UINT(3, n.events[0].number(lmcp::MessageEventType::Response));
+    TEST_ASSERT_EQUAL_UINT(3, n.events[0].number(LMCP::MessageEventType::Response));
     // Requests and responses use DATA. See §8.5.
     TEST_ASSERT_EQUAL_UINT(0, n.dataiSent[0] + n.dataiSent[1]);
 }
@@ -271,18 +271,18 @@ void test_lost_response_times_out_and_late_answer_is_ignored() {
     m.a.poll(509);
     TEST_ASSERT_EQUAL_UINT(0, n.events[0].count);
     m.a.poll(510);
-    TEST_ASSERT_EQUAL_UINT(1, n.events[0].number(lmcp::MessageEventType::RequestTimedOut));
+    TEST_ASSERT_EQUAL_UINT(1, n.events[0].number(LMCP::MessageEventType::RequestTimedOut));
     // The lost response arrives after the timeout and is not reported.
     n.push(1, n.lastSent[1]);
     n.pump(520);
-    TEST_ASSERT_EQUAL_UINT(0, n.events[0].number(lmcp::MessageEventType::Response));
+    TEST_ASSERT_EQUAL_UINT(0, n.events[0].number(LMCP::MessageEventType::Response));
     // Both request slots are free again.
     TEST_ASSERT_TRUE(m.a.request(2, "battery", nullptr, 0, 600));
     TEST_ASSERT_TRUE(m.a.request(2, "battery", nullptr, 0, 600));
     TEST_ASSERT_FALSE(m.a.request(2, "battery", nullptr, 0, 600));
-    TEST_ASSERT_TRUE(m.a.lastSendError() == lmcp::SendError::Busy);
+    TEST_ASSERT_TRUE(m.a.lastSendError() == LMCP::SendError::Busy);
     n.pump(601);
-    TEST_ASSERT_EQUAL_UINT(2, n.events[0].number(lmcp::MessageEventType::Response));
+    TEST_ASSERT_EQUAL_UINT(2, n.events[0].number(LMCP::MessageEventType::Response));
 }
 
 void test_subscription_publishes_renews_and_unsubscribes() {
@@ -295,7 +295,7 @@ void test_subscription_publishes_renews_and_unsubscribes() {
     // A asks for 500 ms and the default 4000 ms lease; B grants its limits.
     TEST_ASSERT_TRUE(m.a.subscribe(2, "telemetry", 500, 0, 0));
     n.pump(0);
-    const Recorded* started = n.events[0].last(lmcp::MessageEventType::SubscriptionStarted);
+    const Recorded* started = n.events[0].last(LMCP::MessageEventType::SubscriptionStarted);
     TEST_ASSERT_NOT_NULL(started);
     TEST_ASSERT_EQUAL_UINT32(1000, started->event.interval);
     TEST_ASSERT_EQUAL_UINT32(3000, started->event.lease);
@@ -306,12 +306,12 @@ void test_subscription_publishes_renews_and_unsubscribes() {
         n.pump(t);
     }
     // One update per second; A renewed every 1.5 s, so the 3 s lease never ran out.
-    TEST_ASSERT_EQUAL_UINT(6, n.events[0].number(lmcp::MessageEventType::Update));
-    const Recorded* update = n.events[0].last(lmcp::MessageEventType::Update);
+    TEST_ASSERT_EQUAL_UINT(6, n.events[0].number(LMCP::MessageEventType::Update));
+    const Recorded* update = n.events[0].last(LMCP::MessageEventType::Update);
     TEST_ASSERT_EQUAL_UINT8(5, update->event.sequence);
     TEST_ASSERT_EQUAL_UINT32(0, update->event.lost);
     TEST_ASSERT_EQUAL_HEX8(105, update->content[0]);
-    TEST_ASSERT_EQUAL_UINT(0, n.events[0].number(lmcp::MessageEventType::SubscriptionEnded));
+    TEST_ASSERT_EQUAL_UINT(0, n.events[0].number(LMCP::MessageEventType::SubscriptionEnded));
     // Every third publish is DATA; the rest are DATAI. See §8.5.
     TEST_ASSERT_EQUAL_UINT(4, n.dataiSent[1]);
 
@@ -342,8 +342,8 @@ void test_lost_update_is_counted() {
         n.pump(t);
     }
     // Sequence 1 was lost: 0 and 2 arrived.
-    TEST_ASSERT_EQUAL_UINT(2, n.events[0].number(lmcp::MessageEventType::Update));
-    const Recorded* update = n.events[0].last(lmcp::MessageEventType::Update);
+    TEST_ASSERT_EQUAL_UINT(2, n.events[0].number(LMCP::MessageEventType::Update));
+    const Recorded* update = n.events[0].last(LMCP::MessageEventType::Update);
     TEST_ASSERT_EQUAL_UINT8(2, update->event.sequence);
     TEST_ASSERT_EQUAL_UINT32(1, update->event.lost);
 }
@@ -364,8 +364,8 @@ void test_lease_ends_when_renewals_are_lost() {
     }
     // B stopped at the end of the 3 s lease; A ended it at the same time.
     TEST_ASSERT_FALSE(n.published[1][0].active);
-    TEST_ASSERT_EQUAL_UINT(2, n.events[0].number(lmcp::MessageEventType::Update));
-    TEST_ASSERT_EQUAL_UINT(1, n.events[0].number(lmcp::MessageEventType::SubscriptionEnded));
+    TEST_ASSERT_EQUAL_UINT(2, n.events[0].number(LMCP::MessageEventType::Update));
+    TEST_ASSERT_EQUAL_UINT(1, n.events[0].number(LMCP::MessageEventType::SubscriptionEnded));
     TEST_ASSERT_FALSE(n.subscribed[0][0].active);
 }
 
@@ -381,19 +381,19 @@ void test_refused_and_unanswered_subscriptions() {
     // A topic with only a request handler cannot be subscribed to.
     TEST_ASSERT_TRUE(m.a.subscribe(2, "battery", 1000, 3000, 0));
     n.pump(0);
-    const Recorded* refused = n.events[0].last(lmcp::MessageEventType::SubscriptionRefused);
+    const Recorded* refused = n.events[0].last(LMCP::MessageEventType::SubscriptionRefused);
     TEST_ASSERT_NOT_NULL(refused);
-    TEST_ASSERT_TRUE(refused->event.status == lmcp::ResponseStatus::UnknownTopic);
+    TEST_ASSERT_TRUE(refused->event.status == LMCP::ResponseStatus::UnknownTopic);
 
     // B has room for one subscription.
     TEST_ASSERT_TRUE(m.a.subscribe(2, "telemetry", 1000, 3000, 10));
     n.pump(10);
     TEST_ASSERT_TRUE(m.a.subscribe(2, "position", 1000, 3000, 20));
     n.pump(20);
-    refused = n.events[0].last(lmcp::MessageEventType::SubscriptionRefused);
-    TEST_ASSERT_TRUE(refused->event.status == lmcp::ResponseStatus::Busy);
-    TEST_ASSERT_EQUAL_HEX16(lmcp::topicId("position"), refused->event.topic);
-    TEST_ASSERT_EQUAL_UINT(1, n.events[0].number(lmcp::MessageEventType::SubscriptionStarted));
+    refused = n.events[0].last(LMCP::MessageEventType::SubscriptionRefused);
+    TEST_ASSERT_TRUE(refused->event.status == LMCP::ResponseStatus::Busy);
+    TEST_ASSERT_EQUAL_HEX16(LMCP::topicId("position"), refused->event.topic);
+    TEST_ASSERT_EQUAL_UINT(1, n.events[0].number(LMCP::MessageEventType::SubscriptionStarted));
 
     TEST_ASSERT_TRUE(m.a.unsubscribe(2, "telemetry", 30));
     n.pump(30);
@@ -401,7 +401,7 @@ void test_refused_and_unanswered_subscriptions() {
     n.dropData[1] = 1;
     n.pump(40);
     m.a.poll(540);
-    TEST_ASSERT_EQUAL_UINT(1, n.events[0].number(lmcp::MessageEventType::SubscriptionTimedOut));
+    TEST_ASSERT_EQUAL_UINT(1, n.events[0].number(LMCP::MessageEventType::SubscriptionTimedOut));
     TEST_ASSERT_FALSE(n.subscribed[0][0].active || n.subscribed[0][1].active);
 }
 
@@ -415,7 +415,7 @@ void test_restarted_subscriber_stops_unwanted_updates() {
     n.pump(0);
     TEST_ASSERT_TRUE(n.published[1][0].active);
     // A loses its subscription table, as after a restart.
-    lmcp::Messenger restarted(n.a, transmit, &n.endpoints[0], record, &n.events[0],
+    LMCP::Messenger restarted(n.a, transmit, &n.endpoints[0], record, &n.events[0],
                               n.topics[0], 3, n.requests[0], 2, n.published[0], 1,
                               n.subscribed[0], 2, settings());
     n.messengers[0] = &restarted;
@@ -423,7 +423,7 @@ void test_restarted_subscriber_stops_unwanted_updates() {
     n.pump(1000);
     // A answered the unwanted update with UNSUBSCRIBE. See §8.4.
     TEST_ASSERT_FALSE(n.published[1][0].active);
-    TEST_ASSERT_EQUAL_UINT(0, n.events[0].number(lmcp::MessageEventType::Update));
+    TEST_ASSERT_EQUAL_UINT(0, n.events[0].number(LMCP::MessageEventType::Update));
 }
 
 void test_offer_refuses_duplicates_clashes_and_full_table() {

@@ -3,7 +3,7 @@
 
 #include <cstring>
 
-namespace lmcp {
+namespace LMCP {
 
 Node::Node(std::uint16_t nodeId, std::uint16_t networkId,
            std::uint8_t initialHopLimit,
@@ -727,7 +727,7 @@ ReceiveOutcome Node::receive(const std::uint8_t* packet, std::size_t packetSize,
 
     if (!local) {
         const RouteEntry* route = routes_.select(header.destinationId);
-        if (route == nullptr || (type == MessageType::DATA || type == MessageType::DATAI) && !relayEnabled_)
+        if (route == nullptr || ((type == MessageType::DATA || type == MessageType::DATAI) && !relayEnabled_))
             return outcome;
         if (actions.forward && forwardUnicast(packet, packetSize, header, nodeId_, relayEnabled_,
             routes_, output[1].bytes, sizeof(output[1].bytes))) {
@@ -788,4 +788,4 @@ RouteFailure Node::failPending() {
     return failure;
 }
 
-} // namespace lmcp
+} // namespace LMCP

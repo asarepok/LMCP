@@ -3,7 +3,7 @@
 #include "internal/Routing.h"
 #include "internal/Authentication.h"
 
-namespace lmcp {
+namespace LMCP {
 
 // Caller can keep these buffers outside the MCU stack. A received packet can
 // produce a HACK and one forwarded packet. See architecture.md §5.3 and §6.
@@ -190,4 +190,4 @@ private:
     bool allocateId(std::uint32_t now, std::uint16_t& id);
 };
 
-} // namespace lmcp
+} // namespace LMCP

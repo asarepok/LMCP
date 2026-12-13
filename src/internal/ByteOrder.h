@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-namespace lmcp {
+namespace LMCP {
 namespace detail {
 
 // LMCP sends the most significant byte first. See architecture.md §3.2.
@@ -30,4 +30,4 @@ inline std::uint32_t readUint32(const std::uint8_t* buffer) {
 }
 
 } // namespace detail
-} // namespace lmcp
+} // namespace LMCP

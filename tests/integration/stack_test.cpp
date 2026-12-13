@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-// Complete nodes built with lmcp::Stack: drone (1) -> relay (2) -> ground (3).
+// Complete nodes built with LMCP::Stack: drone (1) -> relay (2) -> ground (3).
 // The drone and the ground station are out of range of each other unless a
 // test puts all three in one room.
 namespace {
@@ -17,7 +17,7 @@ struct Air;
 
 // One board: a clock shared with the others, flash as a key-value map, and
 // a radio that hands packets to the simulated channel.
-struct TestPlatform : lmcp::Platform {
+struct TestPlatform : LMCP::Platform {
     Air* air = nullptr;
     unsigned index = 0;
     std::map<std::string, std::vector<std::uint8_t>> flash;
@@ -60,18 +60,18 @@ struct InFlight {
 };
 
 struct Recorded {
-    lmcp::StackEventType type;
+    LMCP::StackEventType type;
     std::uint16_t peer;
-    lmcp::SendError error;
-    lmcp::MessageEventType messageType;
-    lmcp::ResponseStatus status;
+    LMCP::SendError error;
+    LMCP::MessageEventType messageType;
+    LMCP::ResponseStatus status;
     std::vector<std::uint8_t> data;
 };
 
-void record(void* context, const lmcp::StackEvent& event) {
+void record(void* context, const LMCP::StackEvent& event) {
     auto& list = *static_cast<std::vector<Recorded>*>(context);
-    Recorded entry{event.type, event.peer, event.error, lmcp::MessageEventType::Response,
-                   lmcp::ResponseStatus::Ok, {}};
+    Recorded entry{event.type, event.peer, event.error, LMCP::MessageEventType::Response,
+                   LMCP::ResponseStatus::Ok, {}};
     if (event.data != nullptr) entry.data.assign(event.data, event.data + event.size);
     if (event.message != nullptr) {
         entry.messageType = event.message->type;
@@ -95,7 +95,7 @@ struct Air {
         std::uint8_t seed[32]{};
         seed[0] = 0x51;
         crypto_ed25519_key_pair(rootPrivate, rootPublic, seed);
-        const std::uint8_t roles[3] = {lmcp::ROLE_ENDPOINT, lmcp::ROLE_RELAY, lmcp::ROLE_ENDPOINT};
+        const std::uint8_t roles[3] = {LMCP::ROLE_ENDPOINT, LMCP::ROLE_RELAY, LMCP::ROLE_ENDPOINT};
         const char* names[3] = {"drone", "relay", "ground"};
         std::vector<std::uint8_t> nameList;
         for (unsigned i = 0; i < 3; ++i) {
@@ -110,24 +110,24 @@ struct Air {
             board.index = i;
             board.nextRandom = 17 * (i + 1);
             std::uint8_t key[64]{};
-            lmcp::IdentityRecord record{};
+            LMCP::IdentityRecord record{};
             seed[0] = static_cast<std::uint8_t>(i + 1);
             crypto_ed25519_key_pair(key, record.publicSigningKey, seed);
             record.networkId = 0x1234;
             record.nodeId = static_cast<std::uint16_t>(i + 1);
             record.roles = roles[i];
             record.recordVersion = 1;
-            std::uint8_t bytes[lmcp::IDENTITY_RECORD_SIZE]{};
-            lmcp::writeIdentityRecord(record, bytes, sizeof(bytes));
+            std::uint8_t bytes[LMCP::IDENTITY_RECORD_SIZE]{};
+            LMCP::writeIdentityRecord(record, bytes, sizeof(bytes));
             crypto_ed25519_sign(record.rootSignature, rootPrivate, bytes,
-                                lmcp::IDENTITY_RECORD_SIZE - lmcp::ROOT_SIGNATURE_SIZE);
-            lmcp::writeIdentityRecord(record, bytes, sizeof(bytes));
-            board.flash[lmcp::storage::IDENTITY].assign(bytes, bytes + sizeof(bytes));
-            board.flash[lmcp::storage::SIGNING_KEY].assign(key, key + sizeof(key));
-            board.flash[lmcp::storage::ROOT_KEY].assign(rootPublic, rootPublic + sizeof(rootPublic));
-            board.flash[lmcp::storage::SEQUENCE].assign(4, 0);
-            board.flash[lmcp::storage::PACKET_POSITION].assign(2, 0);
-            board.flash[lmcp::storage::NAMES] = nameList;
+                                LMCP::IDENTITY_RECORD_SIZE - LMCP::ROOT_SIGNATURE_SIZE);
+            LMCP::writeIdentityRecord(record, bytes, sizeof(bytes));
+            board.flash[LMCP::storage::IDENTITY].assign(bytes, bytes + sizeof(bytes));
+            board.flash[LMCP::storage::SIGNING_KEY].assign(key, key + sizeof(key));
+            board.flash[LMCP::storage::ROOT_KEY].assign(rootPublic, rootPublic + sizeof(rootPublic));
+            board.flash[LMCP::storage::SEQUENCE].assign(4, 0);
+            board.flash[LMCP::storage::PACKET_POSITION].assign(2, 0);
+            board.flash[LMCP::storage::NAMES] = nameList;
         }
     }
 
@@ -158,8 +158,8 @@ bool TestPlatform::transmit(const std::uint8_t* packet, std::size_t size) {
 }
 bool TestPlatform::channelBusy() { return air->busy(index); }
 
-lmcp::StackSettings fastSettings() {
-    lmcp::StackSettings settings = lmcp::defaultStackSettings();
+LMCP::StackSettings fastSettings() {
+    LMCP::StackSettings settings = LMCP::defaultStackSettings();
     settings.duplicateRetention = 2000;
     return settings;
 }
@@ -167,15 +167,15 @@ lmcp::StackSettings fastSettings() {
 // Three Stacks on one simulated channel.
 struct Mesh {
     Air air;
-    lmcp::Stack drone{air.platforms[0], fastSettings()};
-    lmcp::Stack relay{air.platforms[1], fastSettings()};
-    lmcp::Stack ground{air.platforms[2], fastSettings()};
-    lmcp::Stack* stacks[3] = {&drone, &relay, &ground};
+    LMCP::Stack drone{air.platforms[0], fastSettings()};
+    LMCP::Stack relay{air.platforms[1], fastSettings()};
+    LMCP::Stack ground{air.platforms[2], fastSettings()};
+    LMCP::Stack* stacks[3] = {&drone, &relay, &ground};
     std::vector<Recorded> events[3];
 
     void begin() {
         for (unsigned i = 0; i < 3; ++i) {
-            TEST_ASSERT_TRUE(stacks[i]->begin() == lmcp::BeginResult::Ok);
+            TEST_ASSERT_TRUE(stacks[i]->begin() == LMCP::BeginResult::Ok);
             stacks[i]->onEvent(record, &events[i]);
         }
     }
@@ -203,19 +203,19 @@ struct Mesh {
         }
     }
 
-    std::size_t count(unsigned node, lmcp::StackEventType type) const {
+    std::size_t count(unsigned node, LMCP::StackEventType type) const {
         std::size_t n = 0;
         for (const Recorded& event : events[node]) n += event.type == type;
         return n;
     }
-    const Recorded* last(unsigned node, lmcp::StackEventType type) const {
+    const Recorded* last(unsigned node, LMCP::StackEventType type) const {
         for (auto it = events[node].rbegin(); it != events[node].rend(); ++it)
             if (it->type == type) return &*it;
         return nullptr;
     }
-    const Recorded* lastMessage(unsigned node, lmcp::MessageEventType type) const {
+    const Recorded* lastMessage(unsigned node, LMCP::MessageEventType type) const {
         for (auto it = events[node].rbegin(); it != events[node].rend(); ++it)
-            if (it->type == lmcp::StackEventType::Message && it->messageType == type) return &*it;
+            if (it->type == LMCP::StackEventType::Message && it->messageType == type) return &*it;
         return nullptr;
     }
 };
@@ -224,31 +224,31 @@ void test_begin_checks_provisioning() {
     Air air;
     // Nothing stored: the board waits for provisioning.
     air.platforms[0].flash.clear();
-    lmcp::Stack empty(air.platforms[0]);
-    TEST_ASSERT_TRUE(empty.begin() == lmcp::BeginResult::NotProvisioned);
+    LMCP::Stack empty(air.platforms[0]);
+    TEST_ASSERT_TRUE(empty.begin() == LMCP::BeginResult::NotProvisioned);
     TEST_ASSERT_FALSE(empty.started());
 
     // A record changed after signing is refused.
-    air.platforms[1].flash[lmcp::storage::IDENTITY][10] ^= 1;
-    lmcp::Stack tampered(air.platforms[1]);
-    TEST_ASSERT_TRUE(tampered.begin() == lmcp::BeginResult::InvalidCredentials);
+    air.platforms[1].flash[LMCP::storage::IDENTITY][10] ^= 1;
+    LMCP::Stack tampered(air.platforms[1]);
+    TEST_ASSERT_TRUE(tampered.begin() == LMCP::BeginResult::InvalidCredentials);
 
     // A provisioned board that lost its sequence must not restart it at 0. See §6.3.
-    air.platforms[2].flash.erase(lmcp::storage::SEQUENCE);
-    lmcp::Stack noSequence(air.platforms[2]);
-    TEST_ASSERT_TRUE(noSequence.begin() == lmcp::BeginResult::StorageFailed);
-    air.platforms[2].flash[lmcp::storage::SEQUENCE].assign(4, 0);
-    lmcp::Stack ready(air.platforms[2]);
-    TEST_ASSERT_TRUE(ready.begin() == lmcp::BeginResult::Ok);
-    TEST_ASSERT_TRUE(ready.begin() == lmcp::BeginResult::AlreadyStarted);
+    air.platforms[2].flash.erase(LMCP::storage::SEQUENCE);
+    LMCP::Stack noSequence(air.platforms[2]);
+    TEST_ASSERT_TRUE(noSequence.begin() == LMCP::BeginResult::StorageFailed);
+    air.platforms[2].flash[LMCP::storage::SEQUENCE].assign(4, 0);
+    LMCP::Stack ready(air.platforms[2]);
+    TEST_ASSERT_TRUE(ready.begin() == LMCP::BeginResult::Ok);
+    TEST_ASSERT_TRUE(ready.begin() == LMCP::BeginResult::AlreadyStarted);
     TEST_ASSERT_EQUAL_UINT16(3, ready.nodeId());
     TEST_ASSERT_EQUAL_UINT16(0x1234, ready.networkId());
 }
 
 void test_names_are_case_insensitive() {
     Air air;
-    lmcp::Stack stack(air.platforms[0]);
-    TEST_ASSERT_TRUE(stack.begin() == lmcp::BeginResult::Ok);
+    LMCP::Stack stack(air.platforms[0]);
+    TEST_ASSERT_TRUE(stack.begin() == LMCP::BeginResult::Ok);
     TEST_ASSERT_EQUAL_UINT16(3, stack.idOf("ground"));
     TEST_ASSERT_EQUAL_UINT16(3, stack.idOf("Ground"));
     TEST_ASSERT_EQUAL_UINT16(2, stack.idOf("RELAY"));
@@ -267,33 +267,33 @@ void test_send_finds_route_and_authenticates_through_relay() {
     mesh.run(20000);
     TEST_ASSERT_TRUE(mesh.drone.isConnected(3));
     TEST_ASSERT_TRUE(mesh.ground.isConnected(1));
-    TEST_ASSERT_EQUAL_UINT(1, mesh.count(0, lmcp::StackEventType::Connected));
-    const Recorded* data = mesh.last(2, lmcp::StackEventType::Data);
+    TEST_ASSERT_EQUAL_UINT(1, mesh.count(0, LMCP::StackEventType::Connected));
+    const Recorded* data = mesh.last(2, LMCP::StackEventType::Data);
     TEST_ASSERT_NOT_NULL(data);
     TEST_ASSERT_EQUAL_UINT16(1, data->peer);
     TEST_ASSERT_EQUAL_UINT(sizeof(reading), data->data.size());
     TEST_ASSERT_EQUAL_MEMORY(reading, data->data.data(), sizeof(reading));
     // The relay forwards but cannot read it.
-    TEST_ASSERT_EQUAL_UINT(0, mesh.count(1, lmcp::StackEventType::Data));
-    TEST_ASSERT_EQUAL_UINT(0, mesh.count(0, lmcp::StackEventType::SendFailed));
+    TEST_ASSERT_EQUAL_UINT(0, mesh.count(1, LMCP::StackEventType::Data));
+    TEST_ASSERT_EQUAL_UINT(0, mesh.count(0, LMCP::StackEventType::SendFailed));
     TEST_ASSERT_EQUAL_UINT(0, mesh.drone.queuedPackets());
 
     // With the session in place, the reply goes out at once, unreliable this time.
     const std::uint8_t command[] = {0x10};
     TEST_ASSERT_TRUE(mesh.ground.send(1, command, sizeof(command), false));
     mesh.run(3000);
-    data = mesh.last(0, lmcp::StackEventType::Data);
+    data = mesh.last(0, LMCP::StackEventType::Data);
     TEST_ASSERT_NOT_NULL(data);
     TEST_ASSERT_EQUAL_UINT16(3, data->peer);
     TEST_ASSERT_EQUAL_HEX8(0x10, data->data[0]);
 }
 
-lmcp::ResponseStatus answerBattery(void*, std::uint16_t, const std::uint8_t*, std::size_t,
+LMCP::ResponseStatus answerBattery(void*, std::uint16_t, const std::uint8_t*, std::size_t,
                                    std::uint8_t* reply, std::size_t, std::size_t& size) {
     reply[0] = 0x0f;
     reply[1] = 0xa0;
     size = 2;
-    return lmcp::ResponseStatus::Ok;
+    return LMCP::ResponseStatus::Ok;
 }
 
 bool publishAltitude(void* context, std::uint16_t, std::uint8_t* update, std::size_t, std::size_t& size) {
@@ -314,19 +314,19 @@ void test_request_and_subscription_by_name() {
     TEST_ASSERT_TRUE(mesh.ground.subscribe(drone, "telemetry", 2000, 10000));
     mesh.run(30000);
 
-    const Recorded* response = mesh.lastMessage(2, lmcp::MessageEventType::Response);
+    const Recorded* response = mesh.lastMessage(2, LMCP::MessageEventType::Response);
     TEST_ASSERT_NOT_NULL(response);
-    TEST_ASSERT_TRUE(response->status == lmcp::ResponseStatus::Ok);
+    TEST_ASSERT_TRUE(response->status == LMCP::ResponseStatus::Ok);
     TEST_ASSERT_EQUAL_UINT(2, response->data.size());
     TEST_ASSERT_EQUAL_HEX8(0x0f, response->data[0]);
-    TEST_ASSERT_NOT_NULL(mesh.lastMessage(2, lmcp::MessageEventType::SubscriptionStarted));
+    TEST_ASSERT_NOT_NULL(mesh.lastMessage(2, LMCP::MessageEventType::SubscriptionStarted));
     std::size_t updates = 0;
     for (const Recorded& event : mesh.events[2])
-        updates += event.type == lmcp::StackEventType::Message &&
-                   event.messageType == lmcp::MessageEventType::Update;
+        updates += event.type == LMCP::StackEventType::Message &&
+                   event.messageType == LMCP::MessageEventType::Update;
     // About one every 2 s once subscribed; renewals keep it going past the 10 s lease.
     TEST_ASSERT_GREATER_OR_EQUAL_UINT(8, updates);
-    TEST_ASSERT_NULL(mesh.lastMessage(2, lmcp::MessageEventType::SubscriptionEnded));
+    TEST_ASSERT_NULL(mesh.lastMessage(2, LMCP::MessageEventType::SubscriptionEnded));
 
     TEST_ASSERT_TRUE(mesh.ground.unsubscribe(drone, "TELEMETRY"));
     mesh.run(3000);
@@ -344,8 +344,8 @@ void test_bench_mode_still_routes_through_relay() {
     const std::uint8_t reading[] = {7};
     TEST_ASSERT_TRUE(mesh.drone.send(3, reading, sizeof(reading)));
     mesh.run(20000);
-    TEST_ASSERT_NOT_NULL(mesh.last(2, lmcp::StackEventType::Data));
-    const lmcp::RouteEntry* route = mesh.drone.node()->routes().select(3);
+    TEST_ASSERT_NOT_NULL(mesh.last(2, LMCP::StackEventType::Data));
+    const LMCP::RouteEntry* route = mesh.drone.node()->routes().select(3);
     TEST_ASSERT_NOT_NULL(route);
     TEST_ASSERT_EQUAL_UINT16(2, route->nextHopId);
     TEST_ASSERT_EQUAL_UINT8(2, route->hopCount);
@@ -358,10 +358,10 @@ void test_unreachable_peer_reports_failure() {
     const std::uint8_t reading[] = {1};
     TEST_ASSERT_TRUE(mesh.drone.send(3, reading, sizeof(reading)));
     mesh.run(30000);
-    const Recorded* failed = mesh.last(0, lmcp::StackEventType::SendFailed);
+    const Recorded* failed = mesh.last(0, LMCP::StackEventType::SendFailed);
     TEST_ASSERT_NOT_NULL(failed);
     TEST_ASSERT_EQUAL_UINT16(3, failed->peer);
-    TEST_ASSERT_TRUE(failed->error == lmcp::SendError::NoRoute);
+    TEST_ASSERT_TRUE(failed->error == LMCP::SendError::NoRoute);
     TEST_ASSERT_FALSE(mesh.drone.isConnected(3));
 }
 
@@ -375,7 +375,7 @@ void test_relay_lost_after_connecting_reports_failure() {
     mesh.air.switchedOff[1] = true;
     TEST_ASSERT_TRUE(mesh.drone.send(3, reading, sizeof(reading)));
     mesh.run(10000);
-    const Recorded* failed = mesh.last(0, lmcp::StackEventType::SendFailed);
+    const Recorded* failed = mesh.last(0, LMCP::StackEventType::SendFailed);
     TEST_ASSERT_NOT_NULL(failed);
     TEST_ASSERT_EQUAL_UINT16(3, failed->peer);
     // The failed dynamic route is removed. See §6.4.
@@ -397,11 +397,11 @@ void test_restart_keeps_sequence_and_known_identities() {
         air.platforms[0].flash = mesh.air.platforms[0].flash;
     }
     // The stored sequence and the ground station's known version survive.
-    const auto& stored = air.platforms[0].flash[lmcp::storage::SEQUENCE];
-    TEST_ASSERT_EQUAL_UINT32(sequenceBefore, lmcp::detail::readUint32(stored.data()));
-    TEST_ASSERT_EQUAL_UINT(5, air.platforms[0].flash[lmcp::storage::KNOWN].size());
-    lmcp::Stack restarted(air.platforms[0], fastSettings());
-    TEST_ASSERT_TRUE(restarted.begin() == lmcp::BeginResult::Ok);
+    const auto& stored = air.platforms[0].flash[LMCP::storage::SEQUENCE];
+    TEST_ASSERT_EQUAL_UINT32(sequenceBefore, LMCP::detail::readUint32(stored.data()));
+    TEST_ASSERT_EQUAL_UINT(5, air.platforms[0].flash[LMCP::storage::KNOWN].size());
+    LMCP::Stack restarted(air.platforms[0], fastSettings());
+    TEST_ASSERT_TRUE(restarted.begin() == LMCP::BeginResult::Ok);
     TEST_ASSERT_EQUAL_UINT32(sequenceBefore, restarted.node()->destinationSequence());
     // No session survives a restart.
     TEST_ASSERT_FALSE(restarted.isConnected(3));
@@ -409,35 +409,35 @@ void test_restart_keeps_sequence_and_known_identities() {
 
 void test_saved_packet_position_lets_a_restarted_node_send_at_once() {
     Air air;
-    lmcp::Stack first(air.platforms[0], fastSettings());
-    TEST_ASSERT_TRUE(first.begin() == lmcp::BeginResult::Ok);
+    LMCP::Stack first(air.platforms[0], fastSettings());
+    TEST_ASSERT_TRUE(first.begin() == LMCP::BeginResult::Ok);
     const std::uint8_t reading[] = {1};
     // At once after starting: the first ID block is saved, then the RREQ goes out.
     TEST_ASSERT_TRUE(first.send(3, reading, sizeof(reading)));
     first.poll();
     TEST_ASSERT_EQUAL_UINT(1, air.transmissions);
-    const auto& saved = air.platforms[0].flash[lmcp::storage::PACKET_POSITION];
-    TEST_ASSERT_EQUAL_HEX16(lmcp::PACKET_ID_BLOCK, lmcp::detail::readUint16(saved.data()));
-    const std::uint16_t firstId = lmcp::detail::readUint16(air.flying.back().bytes.data() + 13);
+    const auto& saved = air.platforms[0].flash[LMCP::storage::PACKET_POSITION];
+    TEST_ASSERT_EQUAL_HEX16(LMCP::PACKET_ID_BLOCK, LMCP::detail::readUint16(saved.data()));
+    const std::uint16_t firstId = LMCP::detail::readUint16(air.flying.back().bytes.data() + 13);
     TEST_ASSERT_EQUAL_HEX16(0, firstId);
     air.flying.clear();  // the first packet's airtime has ended
 
     // After a restart, sending starts at once and after every reserved ID.
-    lmcp::Stack restarted(air.platforms[0], fastSettings());
-    TEST_ASSERT_TRUE(restarted.begin() == lmcp::BeginResult::Ok);
+    LMCP::Stack restarted(air.platforms[0], fastSettings());
+    TEST_ASSERT_TRUE(restarted.begin() == LMCP::BeginResult::Ok);
     TEST_ASSERT_TRUE(restarted.send(3, reading, sizeof(reading)));
     restarted.poll();
     TEST_ASSERT_EQUAL_UINT(2, air.transmissions);
-    const std::uint16_t nextId = lmcp::detail::readUint16(air.flying.back().bytes.data() + 13);
-    TEST_ASSERT_EQUAL_HEX16(lmcp::PACKET_ID_BLOCK, nextId);
-    TEST_ASSERT_EQUAL_HEX16(2 * lmcp::PACKET_ID_BLOCK, lmcp::detail::readUint16(saved.data()));
+    const std::uint16_t nextId = LMCP::detail::readUint16(air.flying.back().bytes.data() + 13);
+    TEST_ASSERT_EQUAL_HEX16(LMCP::PACKET_ID_BLOCK, nextId);
+    TEST_ASSERT_EQUAL_HEX16(2 * LMCP::PACKET_ID_BLOCK, LMCP::detail::readUint16(saved.data()));
 }
 
 void test_without_saved_position_node_waits_after_restart() {
     Air air;
-    air.platforms[0].flash.erase(lmcp::storage::PACKET_POSITION);
-    lmcp::Stack stack(air.platforms[0], fastSettings());
-    TEST_ASSERT_TRUE(stack.begin() == lmcp::BeginResult::Ok);
+    air.platforms[0].flash.erase(LMCP::storage::PACKET_POSITION);
+    LMCP::Stack stack(air.platforms[0], fastSettings());
+    TEST_ASSERT_TRUE(stack.begin() == LMCP::BeginResult::Ok);
     const std::uint8_t reading[] = {1};
     TEST_ASSERT_TRUE(stack.send(3, reading, sizeof(reading)));
     // The reuse wait is the duplicate retention time, 2000 ms here. See §3.1.
@@ -449,8 +449,8 @@ void test_without_saved_position_node_waits_after_restart() {
 
 void test_failed_packet_position_save_sends_nothing() {
     Air air;
-    lmcp::Stack stack(air.platforms[0], fastSettings());
-    TEST_ASSERT_TRUE(stack.begin() == lmcp::BeginResult::Ok);
+    LMCP::Stack stack(air.platforms[0], fastSettings());
+    TEST_ASSERT_TRUE(stack.begin() == LMCP::BeginResult::Ok);
     std::vector<Recorded> events;
     stack.onEvent(record, &events);
     air.platforms[0].failSaves = true;
@@ -459,22 +459,22 @@ void test_failed_packet_position_save_sends_nothing() {
     stack.poll();
     TEST_ASSERT_EQUAL_UINT(0, air.transmissions);
     TEST_ASSERT_EQUAL_UINT(1, events.size());
-    TEST_ASSERT_TRUE(events[0].type == lmcp::StackEventType::SendFailed);
-    TEST_ASSERT_TRUE(events[0].error == lmcp::SendError::StorageFailed);
+    TEST_ASSERT_TRUE(events[0].type == LMCP::StackEventType::SendFailed);
+    TEST_ASSERT_TRUE(events[0].error == LMCP::SendError::StorageFailed);
 }
 
 void test_failed_sequence_save_sends_no_route_request() {
     Mesh mesh;
     mesh.begin();
-    mesh.air.platforms[0].failKey = lmcp::storage::SEQUENCE;
+    mesh.air.platforms[0].failKey = LMCP::storage::SEQUENCE;
     const std::uint8_t reading[] = {1};
     TEST_ASSERT_TRUE(mesh.drone.send(3, reading, sizeof(reading)));
     const unsigned before = mesh.air.transmissions;
     mesh.run(1000);
     TEST_ASSERT_EQUAL_UINT(before, mesh.air.transmissions);
-    const Recorded* failed = mesh.last(0, lmcp::StackEventType::SendFailed);
+    const Recorded* failed = mesh.last(0, LMCP::StackEventType::SendFailed);
     TEST_ASSERT_NOT_NULL(failed);
-    TEST_ASSERT_TRUE(failed->error == lmcp::SendError::StorageFailed);
+    TEST_ASSERT_TRUE(failed->error == LMCP::SendError::StorageFailed);
 }
 
 void test_rejects_bad_destinations() {
@@ -484,9 +484,9 @@ void test_rejects_bad_destinations() {
     TEST_ASSERT_FALSE(mesh.drone.send(1, reading, sizeof(reading)));
     TEST_ASSERT_FALSE(mesh.drone.send(0xffff, reading, sizeof(reading)));
     TEST_ASSERT_FALSE(mesh.drone.send(0, reading, sizeof(reading)));
-    std::uint8_t large[lmcp::MAX_APPLICATION_DATA_SIZE + 1]{};
+    std::uint8_t large[LMCP::MAX_APPLICATION_DATA_SIZE + 1]{};
     TEST_ASSERT_FALSE(mesh.drone.send(3, large, sizeof(large)));
-    lmcp::Stack unstarted(mesh.air.platforms[0]);
+    LMCP::Stack unstarted(mesh.air.platforms[0]);
     TEST_ASSERT_FALSE(unstarted.send(3, reading, sizeof(reading)));
 }
 

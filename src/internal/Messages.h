@@ -2,7 +2,7 @@
 
 #include "Security.h"
 
-namespace lmcp {
+namespace LMCP {
 
 constexpr std::size_t CHALLENGE_SIZE = AUTH_CHALLENGE_SIZE;
 constexpr std::size_t TEMPORARY_PUBLIC_KEY_SIZE = 32;
@@ -120,4 +120,4 @@ bool readPong(const std::uint8_t* buffer, std::size_t size, Pong& message);
 bool writeData(const Data& message, std::uint8_t* buffer, std::size_t size);
 bool readData(const std::uint8_t* buffer, std::size_t size, Data& message);
 
-} // namespace lmcp
+} // namespace LMCP

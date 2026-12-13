@@ -18,8 +18,8 @@ void test_authentication_response_signatures() {
     for (std::size_t i = 0; i < sizeof(seed); ++i) seed[i] = static_cast<std::uint8_t>(i);
     std::uint8_t privateKey[64], publicKey[32], signature[64];
     crypto_ed25519_key_pair(privateKey, publicKey, seed);
-    lmcp::AuthenticationResponse response{};
-    response.messageType = lmcp::MessageType::AUTHREP;
+    LMCP::AuthenticationResponse response{};
+    response.messageType = LMCP::MessageType::AUTHREP;
     for (std::size_t i = 0; i < 32; ++i) response.temporaryPublicKey[i] = static_cast<std::uint8_t>(i);
     for (std::size_t i = 0; i < 16; ++i) {
         response.initiatorChallenge[i] = static_cast<std::uint8_t>(0x20 + i);
@@ -35,39 +35,39 @@ void test_authentication_response_signatures() {
         0xa9,0xa3,0xc0,0x91,0x56,0xa0,0x9f,0xb3,0x48,0x66,0xc5,0x54,0xee,0xbb,0x8e,0x27,
         0x01,0x87,0x6b,0x42,0x33,0xf1,0x75,0x39,0x0d,0x53,0xd1,0x83,0xf2,0x00,0x01,0x00
     };
-    TEST_ASSERT_TRUE(lmcp::signAuthenticationResponse(response, privateKey, signature));
+    TEST_ASSERT_TRUE(LMCP::signAuthenticationResponse(response, privateKey, signature));
     TEST_ASSERT_EQUAL_HEX8_ARRAY(expected, signature, sizeof(expected));
-    TEST_ASSERT_TRUE(lmcp::verifyAuthenticationResponse(response, publicKey, expected));
+    TEST_ASSERT_TRUE(LMCP::verifyAuthenticationResponse(response, publicKey, expected));
     auto changed = response;
-    changed.messageType = lmcp::MessageType::AUTHO;
-    TEST_ASSERT_FALSE(lmcp::verifyAuthenticationResponse(changed, publicKey, signature));
+    changed.messageType = LMCP::MessageType::AUTHO;
+    TEST_ASSERT_FALSE(LMCP::verifyAuthenticationResponse(changed, publicKey, signature));
     changed = response; changed.temporaryPublicKey[0] ^= 1;
-    TEST_ASSERT_FALSE(lmcp::verifyAuthenticationResponse(changed, publicKey, signature));
+    TEST_ASSERT_FALSE(LMCP::verifyAuthenticationResponse(changed, publicKey, signature));
     changed = response; changed.initiatorChallenge[0] ^= 1;
-    TEST_ASSERT_FALSE(lmcp::verifyAuthenticationResponse(changed, publicKey, signature));
+    TEST_ASSERT_FALSE(LMCP::verifyAuthenticationResponse(changed, publicKey, signature));
     changed = response; changed.responderChallenge[0] ^= 1;
-    TEST_ASSERT_FALSE(lmcp::verifyAuthenticationResponse(changed, publicKey, signature));
+    TEST_ASSERT_FALSE(LMCP::verifyAuthenticationResponse(changed, publicKey, signature));
     changed = response; changed.networkId ^= 1;
-    TEST_ASSERT_FALSE(lmcp::verifyAuthenticationResponse(changed, publicKey, signature));
+    TEST_ASSERT_FALSE(LMCP::verifyAuthenticationResponse(changed, publicKey, signature));
     changed = response; changed.initiatorId ^= 1;
-    TEST_ASSERT_FALSE(lmcp::verifyAuthenticationResponse(changed, publicKey, signature));
+    TEST_ASSERT_FALSE(LMCP::verifyAuthenticationResponse(changed, publicKey, signature));
     changed = response; changed.responderId ^= 1;
-    TEST_ASSERT_FALSE(lmcp::verifyAuthenticationResponse(changed, publicKey, signature));
+    TEST_ASSERT_FALSE(LMCP::verifyAuthenticationResponse(changed, publicKey, signature));
     changed = response; changed.senderRecordVersion ^= 1;
-    TEST_ASSERT_FALSE(lmcp::verifyAuthenticationResponse(changed, publicKey, signature));
+    TEST_ASSERT_FALSE(LMCP::verifyAuthenticationResponse(changed, publicKey, signature));
     std::uint8_t wrongKey[32]{};
-    TEST_ASSERT_FALSE(lmcp::verifyAuthenticationResponse(response, wrongKey, signature));
+    TEST_ASSERT_FALSE(LMCP::verifyAuthenticationResponse(response, wrongKey, signature));
     signature[0] ^= 1;
-    TEST_ASSERT_FALSE(lmcp::verifyAuthenticationResponse(response, publicKey, signature));
-    changed = response; changed.messageType = lmcp::MessageType::AUTHO;
-    TEST_ASSERT_TRUE(lmcp::signAuthenticationResponse(changed, privateKey, signature));
-    TEST_ASSERT_TRUE(lmcp::verifyAuthenticationResponse(changed, publicKey, signature));
+    TEST_ASSERT_FALSE(LMCP::verifyAuthenticationResponse(response, publicKey, signature));
+    changed = response; changed.messageType = LMCP::MessageType::AUTHO;
+    TEST_ASSERT_TRUE(LMCP::signAuthenticationResponse(changed, privateKey, signature));
+    TEST_ASSERT_TRUE(LMCP::verifyAuthenticationResponse(changed, publicKey, signature));
     std::uint8_t unchanged[64];
     for (auto& byte : unchanged) byte = 0x7e;
-    changed.messageType = lmcp::MessageType::AUTHA;
-    TEST_ASSERT_FALSE(lmcp::signAuthenticationResponse(changed, privateKey, unchanged));
+    changed.messageType = LMCP::MessageType::AUTHA;
+    TEST_ASSERT_FALSE(LMCP::signAuthenticationResponse(changed, privateKey, unchanged));
     TEST_ASSERT_EACH_EQUAL_HEX8(0x7e, unchanged, sizeof(unchanged));
-    TEST_ASSERT_FALSE(lmcp::verifyAuthenticationResponse(changed, publicKey, signature));
+    TEST_ASSERT_FALSE(LMCP::verifyAuthenticationResponse(changed, publicKey, signature));
 }
 
 struct TestRandom {
@@ -88,14 +88,14 @@ bool fillTestRandom(void* context, std::uint8_t* buffer, std::size_t size) {
 
 void test_secure_random_interface() {
     TestRandom state{1, 0, false};
-    const lmcp::RandomSource source(fillTestRandom, &state);
-    std::uint8_t challenge[lmcp::AUTH_CHALLENGE_SIZE]{};
-    TEST_ASSERT_TRUE(lmcp::createChallenge(source, challenge));
+    const LMCP::RandomSource source(fillTestRandom, &state);
+    std::uint8_t challenge[LMCP::AUTH_CHALLENGE_SIZE]{};
+    TEST_ASSERT_TRUE(LMCP::createChallenge(source, challenge));
     TEST_ASSERT_EQUAL_UINT(1, state.calls);
     for (std::size_t i = 0; i < sizeof(challenge); ++i) {
         TEST_ASSERT_EQUAL_HEX8(i + 1, challenge[i]);
     }
-    TEST_ASSERT_TRUE(lmcp::createChallenge(source, challenge));
+    TEST_ASSERT_TRUE(LMCP::createChallenge(source, challenge));
     TEST_ASSERT_EQUAL_UINT(2, state.calls);
     TEST_ASSERT_EQUAL_HEX8(17, challenge[0]);
     TEST_ASSERT_TRUE(source.fill(nullptr, 0));
@@ -103,18 +103,18 @@ void test_secure_random_interface() {
     TEST_ASSERT_EQUAL_UINT(2, state.calls);
 
     state.fail = true;
-    TEST_ASSERT_FALSE(lmcp::createChallenge(source, challenge));
+    TEST_ASSERT_FALSE(LMCP::createChallenge(source, challenge));
     TEST_ASSERT_EQUAL_UINT(3, state.calls);
     TEST_ASSERT_EACH_EQUAL_HEX8(0, challenge, sizeof(challenge));
-    const lmcp::RandomSource missing(nullptr, nullptr);
+    const LMCP::RandomSource missing(nullptr, nullptr);
     challenge[0] = 0x7e;
-    TEST_ASSERT_FALSE(lmcp::createChallenge(missing, challenge));
+    TEST_ASSERT_FALSE(LMCP::createChallenge(missing, challenge));
     TEST_ASSERT_EACH_EQUAL_HEX8(0, challenge, sizeof(challenge));
 }
 
 // RFC 7748 §6.1 keys are public test values, not keys for a real network.
 bool fixedKeyBytes(void* context, std::uint8_t* output, std::size_t size) {
-    if (size != lmcp::X25519_KEY_SIZE) return false;
+    if (size != LMCP::X25519_KEY_SIZE) return false;
     const auto* input = static_cast<const std::uint8_t*>(context);
     for (std::size_t i = 0; i < size; ++i) output[i] = input[i];
     return true;
@@ -141,9 +141,9 @@ void test_temporary_key_exchange() {
         0x4a,0x5d,0x9d,0x5b,0xa4,0xce,0x2d,0xe1,0x72,0x8e,0x3b,0xf4,0x80,0x35,0x0f,0x25,
         0xe0,0x7e,0x21,0xc9,0x47,0xd1,0x9e,0x33,0x76,0xf0,0x9b,0x3c,0x1e,0x16,0x17,0x42
     };
-    lmcp::RandomSource aliceSource(fixedKeyBytes, alicePrivate);
-    lmcp::RandomSource bobSource(fixedKeyBytes, bobPrivate);
-    lmcp::TemporaryKeyPair alice, bob;
+    LMCP::RandomSource aliceSource(fixedKeyBytes, alicePrivate);
+    LMCP::RandomSource bobSource(fixedKeyBytes, bobPrivate);
+    LMCP::TemporaryKeyPair alice, bob;
     std::uint8_t aliceSecret[32], bobSecret[32];
     TEST_ASSERT_TRUE(alice.generate(aliceSource));
     TEST_ASSERT_TRUE(bob.generate(bobSource));
@@ -164,7 +164,7 @@ void test_temporary_key_exchange() {
         initiatorChallenge[i] = static_cast<std::uint8_t>(i);
         responderChallenge[i] = static_cast<std::uint8_t>(i + 16);
     }
-    lmcp::SessionKeys aliceSession, bobSession;
+    LMCP::SessionKeys aliceSession, bobSession;
     TEST_ASSERT_TRUE(aliceSession.derive(alice, bob.publicKey(), initiatorChallenge,
                                         responderChallenge, 0x1234, 0x5678, 0x9abc));
     TEST_ASSERT_TRUE(bobSession.derive(bob, alice.publicKey(), initiatorChallenge,
@@ -176,13 +176,13 @@ void test_temporary_key_exchange() {
     TEST_ASSERT_EQUAL_HEX8_ARRAY(aliceSession.initiatorToResponderKey(), bobSession.initiatorToResponderKey(), 16);
     TEST_ASSERT_EQUAL_HEX8_ARRAY(aliceSession.responderToInitiatorKey(), bobSession.responderToInitiatorKey(), 16);
     TEST_ASSERT_EQUAL_HEX8_ARRAY(aliceSession.sessionValue(), bobSession.sessionValue(), 8);
-    lmcp::SessionKeys aliceCandidate, bobCandidate;
+    LMCP::SessionKeys aliceCandidate, bobCandidate;
     TEST_ASSERT_TRUE(aliceCandidate.derive(alice, bob.publicKey(), initiatorChallenge,
                                           responderChallenge, 0x1234, 0x5678, 0x9abc));
     TEST_ASSERT_TRUE(bobCandidate.derive(bob, alice.publicKey(), initiatorChallenge,
                                         responderChallenge, 0x1234, 0x5678, 0x9abc));
-    std::uint8_t aliceWindow[lmcp::DEFAULT_COUNTER_WINDOW_BYTES]{}, bobWindow[lmcp::DEFAULT_COUNTER_WINDOW_BYTES]{};
-    lmcp::Session aliceActive(aliceWindow, sizeof(aliceWindow)), bobActive(bobWindow, sizeof(bobWindow));
+    std::uint8_t aliceWindow[LMCP::DEFAULT_COUNTER_WINDOW_BYTES]{}, bobWindow[LMCP::DEFAULT_COUNTER_WINDOW_BYTES]{};
+    LMCP::Session aliceActive(aliceWindow, sizeof(aliceWindow)), bobActive(bobWindow, sizeof(bobWindow));
     TEST_ASSERT_TRUE(aliceActive.activate(aliceCandidate, true));
     TEST_ASSERT_TRUE(bobActive.activate(bobCandidate, false));
     TEST_ASSERT_FALSE(aliceCandidate.isReady());
@@ -193,23 +193,23 @@ void test_temporary_key_exchange() {
     std::uint32_t counter = 99;
     TEST_ASSERT_TRUE(aliceActive.encrypt(payload, sizeof(payload), packet, sizeof(packet), packetSize));
     TEST_ASSERT_TRUE(bobActive.decrypt(packet, packetSize, decoded, sizeof(decoded), decodedSize, counter)
-                     == lmcp::ProtectedPacketResult::Accepted);
+                     == LMCP::ProtectedPacketResult::Accepted);
     TEST_ASSERT_EQUAL_UINT32(0, counter);
     TEST_ASSERT_EQUAL_HEX8_ARRAY(payload, decoded, sizeof(payload));
     TEST_ASSERT_TRUE(bobActive.decrypt(packet, packetSize, decoded, sizeof(decoded), decodedSize, counter)
-                     == lmcp::ProtectedPacketResult::Repeated);
+                     == LMCP::ProtectedPacketResult::Repeated);
     TEST_ASSERT_TRUE(bobActive.encrypt(payload, sizeof(payload), packet, sizeof(packet), packetSize));
     TEST_ASSERT_TRUE(aliceActive.decrypt(packet, packetSize, decoded, sizeof(decoded), decodedSize, counter)
-                     == lmcp::ProtectedPacketResult::Accepted);
+                     == LMCP::ProtectedPacketResult::Accepted);
     TEST_ASSERT_EQUAL_UINT32(0, counter);
-    lmcp::SessionKeys sameCandidate;
+    LMCP::SessionKeys sameCandidate;
     TEST_ASSERT_TRUE(sameCandidate.derive(alice, bob.publicKey(), initiatorChallenge,
                                          responderChallenge, 0x1234, 0x5678, 0x9abc));
     TEST_ASSERT_FALSE(aliceActive.activate(sameCandidate, true));
     TEST_ASSERT_TRUE(aliceActive.isActive());
     TEST_ASSERT_TRUE(aliceActive.encrypt(payload, sizeof(payload), packet, sizeof(packet), packetSize));
     TEST_ASSERT_TRUE(bobActive.decrypt(packet, packetSize, decoded, sizeof(decoded), decodedSize, counter)
-                     == lmcp::ProtectedPacketResult::Accepted);
+                     == LMCP::ProtectedPacketResult::Accepted);
     TEST_ASSERT_EQUAL_UINT32(1, counter);
     aliceActive.clear();
     TEST_ASSERT_FALSE(aliceActive.isActive());
@@ -231,7 +231,7 @@ void test_temporary_key_exchange() {
     TEST_ASSERT_EACH_EQUAL_HEX8(0, bobSession.responderToInitiatorKey(), 16);
     TEST_ASSERT_EACH_EQUAL_HEX8(0, bobSession.sessionValue(), 8);
     bobPrivate[1] ^= 1;
-    lmcp::TemporaryKeyPair other;
+    LMCP::TemporaryKeyPair other;
     TEST_ASSERT_TRUE(other.generate(bobSource));
     TEST_ASSERT_TRUE(alice.sharedSecret(other.publicKey(), aliceSecret));
     TEST_ASSERT_NOT_EQUAL(0, std::memcmp(expected, aliceSecret, sizeof(expected)));
@@ -253,7 +253,7 @@ void test_temporary_key_exchange() {
     TEST_ASSERT_FALSE(alice.sharedSecret(bob.publicKey(), aliceSecret));
     TEST_ASSERT_EACH_EQUAL_HEX8(0, aliceSecret, sizeof(aliceSecret));
     TestRandom failed{1, 0, true};
-    lmcp::RandomSource failedSource(fillTestRandom, &failed);
+    LMCP::RandomSource failedSource(fillTestRandom, &failed);
     TEST_ASSERT_FALSE(bob.generate(failedSource));
     TEST_ASSERT_FALSE(bob.isReady());
     TEST_ASSERT_EACH_EQUAL_HEX8(0, bob.publicKey(), 32);

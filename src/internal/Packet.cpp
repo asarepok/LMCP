@@ -4,24 +4,24 @@
 namespace {
 
 // Packet sizes and the SRC node-count position come from architecture.md §5.
-bool hasValidSize(lmcp::MessageType type, const std::uint8_t* buffer, std::size_t size,
+bool hasValidSize(LMCP::MessageType type, const std::uint8_t* buffer, std::size_t size,
                   bool& knownType) {
     knownType = true;
     switch (type) {
-        case lmcp::MessageType::DATA:
-        case lmcp::MessageType::DATAI:
+        case LMCP::MessageType::DATA:
+        case LMCP::MessageType::DATAI:
             return size >= 32;
-        case lmcp::MessageType::AUTHA:   return size == 134;
-        case lmcp::MessageType::AUTHREP: return size == 230;
-        case lmcp::MessageType::AUTHO:   return size == 111;
-        case lmcp::MessageType::RREQ:    return size == 22;
-        case lmcp::MessageType::RREP:    return size == 20;
-        case lmcp::MessageType::ACK:     return size == 33;
-        case lmcp::MessageType::HACK:    return size == 19;
-        case lmcp::MessageType::MODI:    return size == 118;
-        case lmcp::MessageType::PING:    return size == 31;
-        case lmcp::MessageType::PONG:    return size == 33;
-        case lmcp::MessageType::SRC: {
+        case LMCP::MessageType::AUTHA:   return size == 134;
+        case LMCP::MessageType::AUTHREP: return size == 230;
+        case LMCP::MessageType::AUTHO:   return size == 111;
+        case LMCP::MessageType::RREQ:    return size == 22;
+        case LMCP::MessageType::RREP:    return size == 20;
+        case LMCP::MessageType::ACK:     return size == 33;
+        case LMCP::MessageType::HACK:    return size == 19;
+        case LMCP::MessageType::MODI:    return size == 118;
+        case LMCP::MessageType::PING:    return size == 31;
+        case LMCP::MessageType::PONG:    return size == 33;
+        case LMCP::MessageType::SRC: {
             constexpr std::size_t nodeCountOffset = 15 + 4 + 103;
             constexpr std::size_t baseSize = 187;
             if (size < baseSize) return false;
@@ -37,7 +37,7 @@ bool hasValidSize(lmcp::MessageType type, const std::uint8_t* buffer, std::size_
 
 } // namespace
 
-namespace lmcp {
+namespace LMCP {
 
 bool writeHeader(const PacketHeader& header, std::uint8_t* buffer, std::size_t size) {
     if (buffer == nullptr || size < HEADER_SIZE) return false;
@@ -96,4 +96,4 @@ PacketFormatResult checkPacketFormat(const std::uint8_t* buffer, std::size_t siz
     return PacketFormatResult::Ok;
 }
 
-} // namespace lmcp
+} // namespace LMCP

@@ -4,7 +4,7 @@
 #include <cstdint>
 #include "Packet.h"
 
-namespace lmcp {
+namespace LMCP {
 
 constexpr std::size_t IDENTITY_RECORD_SIZE = 103;
 constexpr std::size_t SIGNING_PUBLIC_KEY_SIZE = 32;
@@ -322,4 +322,4 @@ private:
     void store(const KnownIdentity& entry);
 };
 
-} // namespace lmcp
+} // namespace LMCP

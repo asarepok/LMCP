@@ -4,7 +4,7 @@
 
 // Optional application messaging: requests, responses, and subscriptions
 // carried in DATA and DATAI application data. See architecture.md §8.
-namespace lmcp {
+namespace LMCP {
 
 constexpr std::size_t MESSAGE_HEADER_SIZE = 4;
 constexpr std::size_t MAX_MESSAGE_CONTENT_SIZE = MAX_APPLICATION_DATA_SIZE - MESSAGE_HEADER_SIZE;
@@ -225,4 +225,4 @@ private:
     bool sendSubscribe(SubscriberSubscription& entry, std::uint32_t now);
 };
 
-} // namespace lmcp
+} // namespace LMCP

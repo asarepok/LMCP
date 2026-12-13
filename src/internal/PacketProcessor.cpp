@@ -4,7 +4,7 @@
 #include <limits>
 #include <cstring>
 
-namespace lmcp {
+namespace LMCP {
 
 namespace {
 bool validDataBody(const std::uint8_t* body, std::size_t size) {
@@ -338,4 +338,4 @@ bool PendingPacket::copy(std::uint8_t* output, std::size_t capacity, std::size_t
 
 void PendingPacket::clear() { size_ = 0; }
 
-} // namespace lmcp
+} // namespace LMCP

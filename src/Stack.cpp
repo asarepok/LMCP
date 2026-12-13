@@ -4,7 +4,7 @@
 #include <cstring>
 #include <new>
 
-namespace lmcp {
+namespace LMCP {
 
 namespace {
 constexpr std::size_t KNOWN_ENTRY_SIZE = 5;
@@ -630,4 +630,4 @@ void Stack::poll() {
     runQueue(now);
 }
 
-} // namespace lmcp
+} // namespace LMCP

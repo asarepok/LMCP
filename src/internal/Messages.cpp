@@ -3,7 +3,7 @@
 
 #include <cstring>
 
-namespace lmcp {
+namespace LMCP {
 
 bool writeAuthA(const AuthA& message, std::uint8_t* buffer, std::size_t size) {
     if (buffer == nullptr || size < AUTHA_BODY_SIZE) return false;
@@ -179,4 +179,4 @@ bool readData(const std::uint8_t* buffer, std::size_t size, Data& message) {
     return true;
 }
 
-} // namespace lmcp
+} // namespace LMCP

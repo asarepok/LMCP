@@ -3,7 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace lmcp {
+namespace LMCP {
 
 constexpr std::size_t HEADER_SIZE = 15;
 constexpr std::size_t MAX_PACKET_SIZE = 255;
@@ -66,4 +66,4 @@ bool readHeader(const std::uint8_t* buffer, std::size_t size, PacketHeader& head
 PacketFormatResult checkPacketFormat(const std::uint8_t* buffer, std::size_t size,
                                     std::uint16_t networkId, PacketHeader& header);
 
-} // namespace lmcp
+} // namespace LMCP

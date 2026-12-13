@@ -17,8 +17,8 @@ Run the commands in this file from the LMCP project directory.
 - `integration/ns3/` contains the simulated radio network used by the integration test.
 - `integration/fixtures/` creates packet and authentication demonstration data using the LMCP library.
 - `integration/ns3/live_routing/` runs three live LMCP node instances over simulated radios. Its secure mode also authenticates A and C and sends encrypted data through B. Its messaging mode runs application messaging between A and C.
-- `integration/ns3/live_stack/` runs three complete nodes built with `lmcp::Stack`, the engine behind the board layer: drone, relay and ground. The ground station only asks for the drone's battery reading and subscribes to its telemetry by name. Stack finds the route, authenticates, retries and renews on its own.
-- `integration/stack_test.cpp` tests `lmcp::Stack` on the computer: three nodes on a simulated channel, provisioning checks, names, route discovery and authentication on first send, messaging, bench mode, unreachable peers, a lost relay, and restarts.
+- `integration/ns3/live_stack/` runs three complete nodes built with `LMCP::Stack`, the engine behind the board layer: drone, relay and ground. The ground station only asks for the drone's battery reading and subscribes to its telemetry by name. Stack finds the route, authenticates, retries and renews on its own.
+- `integration/stack_test.cpp` tests `LMCP::Stack` on the computer: three nodes on a simulated channel, provisioning checks, names, route discovery and authentication on first send, messaging, bench mode, unreachable peers, a lost relay, and restarts.
 - `integration/wireshark/` contains the capture source, Lua plugin, and plugin test.
 - `integration/run_scenario.py` runs one named packet scenario through the simulated radios.
 - `integration/test_integration.py` runs scenarios through one live capture and checks the complete path.

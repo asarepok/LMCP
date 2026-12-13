@@ -3,7 +3,7 @@
 #include "Packet.h"
 #include "Security.h"
 
-namespace lmcp {
+namespace LMCP {
 
 enum class ReceiveCheckResult : std::uint8_t {
     Accepted,
@@ -155,4 +155,4 @@ private:
     std::size_t size_;
 };
 
-} // namespace lmcp
+} // namespace LMCP

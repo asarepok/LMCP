@@ -45,7 +45,7 @@
 #define LMCP_MAX_WAITING 6
 #endif
 
-namespace lmcp {
+namespace LMCP {
 
 // What a board provides to Stack: time, randomness, storage and the radio.
 // Stack calls these only from begin(), poll(), receive() and its send calls.
@@ -302,4 +302,4 @@ private:
     std::uint32_t randomBelow(std::uint32_t limit);
 };
 
-} // namespace lmcp
+} // namespace LMCP

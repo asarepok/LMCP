@@ -25,7 +25,7 @@ constexpr uint32_t frequency = 433000000;
 constexpr uint32_t bandwidth = 125000;
 constexpr uint8_t spreadingFactor = 7;
 std::array<Ptr<SimpleEndDeviceLoraPhy>, 3> radios;
-std::array<lmcp::Node*, 3> nodes;
+std::array<LMCP::Node*, 3> nodes;
 std::map<uint64_t, unsigned> transmitters;
 LoraTxParameters tx;
 bool cAcked = false;
@@ -40,7 +40,7 @@ bool messagingMode = false;
 bool benchMode = false;
 // Application messaging scenario (architecture.md §8): C offers "battery" and
 // "telemetry"; A requests one and subscribes to the other.
-std::array<lmcp::Messenger*, 3> messengers{};
+std::array<LMCP::Messenger*, 3> messengers{};
 std::array<uint64_t, 3> busyUntil{};
 std::array<unsigned, 3> endpointIndex{{0, 1, 2}};
 bool aGotBattery = false;
@@ -62,10 +62,10 @@ bool cReceivedPing = false;
 bool aGotPong = false;
 bool bForwardedPing = false;
 bool bForwardedPong = false;
-std::uint8_t (*administratorKey)[lmcp::SIGNING_PRIVATE_KEY_SIZE] = nullptr;
+std::uint8_t (*administratorKey)[LMCP::SIGNING_PRIVATE_KEY_SIZE] = nullptr;
 
 struct StoredStatic {
-    lmcp::StaticCounterRecord records[4]{};
+    LMCP::StaticCounterRecord records[4]{};
     std::uint32_t ownCounter = 0;
 };
 
@@ -98,11 +98,11 @@ bool randomBytes(void* context, std::uint8_t* output, std::size_t size) {
     return true;
 }
 
-void signRecord(lmcp::IdentityRecord& record, const std::uint8_t (&rootPrivate)[64]) {
-    std::uint8_t bytes[lmcp::IDENTITY_RECORD_SIZE]{};
-    lmcp::writeIdentityRecord(record, bytes, sizeof(bytes));
+void signRecord(LMCP::IdentityRecord& record, const std::uint8_t (&rootPrivate)[64]) {
+    std::uint8_t bytes[LMCP::IDENTITY_RECORD_SIZE]{};
+    LMCP::writeIdentityRecord(record, bytes, sizeof(bytes));
     crypto_ed25519_sign(record.rootSignature, rootPrivate, bytes,
-                        lmcp::IDENTITY_RECORD_SIZE - lmcp::ROOT_SIGNATURE_SIZE);
+                        LMCP::IDENTITY_RECORD_SIZE - LMCP::ROOT_SIGNATURE_SIZE);
 }
 
 bool saveSequence(void* context, std::uint32_t value) {
@@ -120,7 +120,7 @@ void emit(unsigned interfaceId, Ptr<const Packet> packet, int source, int destin
 }
 
 // Session keys already written to the capture, by session value.
-std::vector<std::array<uint8_t, lmcp::SESSION_VALUE_SIZE>> loggedSessions;
+std::vector<std::array<uint8_t, LMCP::SESSION_VALUE_SIZE>> loggedSessions;
 
 // Writes each newly active session's keys to the capture before the next frame,
 // so the dissector can decrypt DATA on the radio frames, like a TLS key log.
@@ -130,10 +130,10 @@ void logSessionKeys() {
     for (auto* node : nodes) {
         if (node == nullptr) continue;
         for (std::uint16_t peer = 1; peer <= nodes.size(); ++peer) {
-            const lmcp::Session* session = node->sessionWith(peer);
+            const LMCP::Session* session = node->sessionWith(peer);
             if (session == nullptr || !session->isActive()) continue;
-            const lmcp::SessionKeys& keys = session->keys();
-            std::array<uint8_t, lmcp::SESSION_VALUE_SIZE> value{};
+            const LMCP::SessionKeys& keys = session->keys();
+            std::array<uint8_t, LMCP::SESSION_VALUE_SIZE> value{};
             std::copy(std::begin(keys.sessionValue()), std::end(keys.sessionValue()), value.begin());
             if (std::find(loggedSessions.begin(), loggedSessions.end(), value) != loggedSessions.end())
                 continue;
@@ -185,14 +185,14 @@ void transmit(unsigned source, std::vector<uint8_t> bytes) {
         if (node != source) receive(node);
     auto packet = Create<Packet>(bytes.data(), bytes.size());
     radios[source]->Send(packet, frequency, IQPolarity::UP, tx, 14);
-    lmcp::OutgoingPacket sent{};
+    LMCP::OutgoingPacket sent{};
     sent.size = bytes.size();
     std::copy(bytes.begin(), bytes.end(), sent.bytes);
     nodes[source]->rememberSent(sent);
 }
 
 void beginAuthentication() {
-    lmcp::OutgoingPacket packet{};
+    LMCP::OutgoingPacket packet{};
     const auto now = static_cast<std::uint32_t>(Simulator::Now().GetMilliSeconds());
     if (!nodes[0]->beginAuthentication(3, now, packet)) {
         sendFailed = true;
@@ -202,7 +202,7 @@ void beginAuthentication() {
 }
 
 void printStaticRoute(unsigned node, std::uint16_t destination) {
-    const auto* entry = nodes[node]->routes().find(destination, lmcp::RouteType::Static);
+    const auto* entry = nodes[node]->routes().find(destination, LMCP::RouteType::Static);
     if (entry == nullptr) return;
     std::cout << "ROUTE_INSTALL " << char('A' + node) << ": "
               << char('A' + entry->destinationId - 1) << " via "
@@ -213,7 +213,7 @@ void printStaticRoute(unsigned node, std::uint16_t destination) {
 
 void installStaticRoute() {
     const std::uint16_t path[] = {1, 2, 3};
-    lmcp::OutgoingPacket packet{};
+    LMCP::OutgoingPacket packet{};
     const auto now = static_cast<std::uint32_t>(Simulator::Now().GetMilliSeconds());
     if (administratorKey == nullptr ||
         !nodes[0]->broadcastStaticRoute(path, 3, *administratorKey, now, packet)) {
@@ -226,7 +226,7 @@ void installStaticRoute() {
 
 void sendApplicationData() {
     const std::uint8_t telemetry[] = {0x42, 0x10, 0x20};
-    lmcp::OutgoingPacket packet{};
+    LMCP::OutgoingPacket packet{};
     const auto now = static_cast<std::uint32_t>(Simulator::Now().GetMilliSeconds());
     if (!nodes[0]->sendData(3, telemetry, sizeof(telemetry), true, true, now, packet)) {
         sendFailed = true;
@@ -236,15 +236,15 @@ void sendApplicationData() {
 }
 
 const char* topicName(std::uint16_t topic) {
-    if (topic == lmcp::topicId("battery")) return "battery";
-    if (topic == lmcp::topicId("telemetry")) return "telemetry";
+    if (topic == LMCP::topicId("battery")) return "battery";
+    if (topic == LMCP::topicId("telemetry")) return "telemetry";
     return "unknown";
 }
 
 std::uint32_t nowMs() { return static_cast<std::uint32_t>(Simulator::Now().GetMilliSeconds()); }
 
 // Messages leave at least 400 ms apart, after the HACK a receive may cause.
-bool messengerTransmit(void* context, const lmcp::OutgoingPacket& packet) {
+bool messengerTransmit(void* context, const LMCP::OutgoingPacket& packet) {
     const unsigned node = *static_cast<unsigned*>(context);
     const uint64_t now = Simulator::Now().GetMilliSeconds();
     const uint64_t at = std::max(now + 400, busyUntil[node]);
@@ -254,13 +254,13 @@ bool messengerTransmit(void* context, const lmcp::OutgoingPacket& packet) {
     return true;
 }
 
-lmcp::ResponseStatus answerBattery(void*, std::uint16_t, const std::uint8_t*, std::size_t,
+LMCP::ResponseStatus answerBattery(void*, std::uint16_t, const std::uint8_t*, std::size_t,
                                    std::uint8_t* reply, std::size_t capacity, std::size_t& size) {
-    if (capacity < 2) return lmcp::ResponseStatus::Refused;
+    if (capacity < 2) return LMCP::ResponseStatus::Refused;
     reply[0] = 0x0f;  // 4000 mV
     reply[1] = 0xa0;
     size = 2;
-    return lmcp::ResponseStatus::Ok;
+    return LMCP::ResponseStatus::Ok;
 }
 
 bool publishTelemetry(void*, std::uint16_t, std::uint8_t* update, std::size_t capacity,
@@ -282,12 +282,12 @@ void subscribeTelemetry() {
     if (!messengers[0]->subscribe(3, "telemetry", 3000, 8000, nowMs())) sendFailed = true;
 }
 
-void messageEvent(void*, const lmcp::MessageEvent& event) {
+void messageEvent(void*, const LMCP::MessageEvent& event) {
     std::cout << "MESSAGE A <- C: ";
     switch (event.type) {
-    case lmcp::MessageEventType::Response:
+    case LMCP::MessageEventType::Response:
         std::cout << "response " << topicName(event.topic) << " status " << unsigned(event.status);
-        if (event.topic == lmcp::topicId("battery") && event.status == lmcp::ResponseStatus::Ok &&
+        if (event.topic == LMCP::topicId("battery") && event.status == LMCP::ResponseStatus::Ok &&
             event.size == 2) {
             const unsigned millivolts = (event.content[0] << 8) | event.content[1];
             std::cout << ", battery " << millivolts << " mV";
@@ -295,11 +295,11 @@ void messageEvent(void*, const lmcp::MessageEvent& event) {
             Simulator::Schedule(Seconds(1), &subscribeTelemetry);
         }
         break;
-    case lmcp::MessageEventType::SubscriptionStarted:
+    case LMCP::MessageEventType::SubscriptionStarted:
         std::cout << "subscribed to " << topicName(event.topic) << ", every " << event.interval
                   << " ms, lease " << event.lease << " ms";
         break;
-    case lmcp::MessageEventType::Update:
+    case LMCP::MessageEventType::Update:
         std::cout << "update " << topicName(event.topic) << " #" << unsigned(event.sequence)
                   << " altitude " << unsigned(event.content[1]) << " m, lost " << event.lost;
         if (aUnsubscribed) ++aUpdatesAfterUnsubscribe;
@@ -327,7 +327,7 @@ void startMessaging() {
 }
 
 void sendHealthCheck() {
-    lmcp::OutgoingPacket packet{};
+    LMCP::OutgoingPacket packet{};
     const auto now = static_cast<std::uint32_t>(Simulator::Now().GetMilliSeconds());
     if (!nodes[0]->sendPing(3, now, packet)) {
         sendFailed = true;
@@ -343,7 +343,7 @@ void onTransmit(unsigned source, Ptr<const Packet> packet, uint32_t) {
         packet->CopyData(first, 2);
         type = first[1];
     }
-    if (source == 2 && type == static_cast<std::uint8_t>(lmcp::MessageType::DATAI)) ++cDataiSent;
+    if (source == 2 && type == static_cast<std::uint8_t>(LMCP::MessageType::DATAI)) ++cDataiSent;
     transmitters[packet->GetUid()] = source;
     emit(source == 0 ? 0 : 2, packet, static_cast<int>(source), -1);
 }
@@ -354,49 +354,49 @@ void onReceive(unsigned destination, Ptr<const Packet> packet) {
     emit(destination == 1 ? 1 : 3, packet, source, static_cast<int>(destination));
     std::vector<uint8_t> bytes(packet->GetSize());
     packet->CopyData(bytes.data(), bytes.size());
-    lmcp::OutgoingPacket outputs[2]{};
-    std::uint8_t plaintext[lmcp::MAX_ENCRYPTED_BODY_SIZE]{};
+    LMCP::OutgoingPacket outputs[2]{};
+    std::uint8_t plaintext[LMCP::MAX_ENCRYPTED_BODY_SIZE]{};
     const std::uint32_t now = static_cast<std::uint32_t>(Simulator::Now().GetMilliSeconds());
     const auto result = nodes[destination]->receive(bytes.data(), bytes.size(), now, false,
                                                      outputs, plaintext, sizeof(plaintext));
     // C must never act on a packet transmitted by A; in bench mode it hears A but ignores it.
-    if (destination == 2 && source == 0 && result.check != lmcp::ProcessResult::Ignored) cHeardA = true;
-    if (result.check == lmcp::ProcessResult::Ignored) return;
+    if (destination == 2 && source == 0 && result.check != LMCP::ProcessResult::Ignored) cHeardA = true;
+    if (result.check == LMCP::ProcessResult::Ignored) return;
     if (result.deliverData) {
         // The plaintext the receiver decrypted, for viewing only. It is never sent.
-        std::vector<uint8_t> decrypted(bytes.begin(), bytes.begin() + lmcp::HEADER_SIZE);
+        std::vector<uint8_t> decrypted(bytes.begin(), bytes.begin() + LMCP::HEADER_SIZE);
         decrypted.insert(decrypted.end(), plaintext, plaintext + 1 + result.dataSize);
         emitBytes(4, decrypted, static_cast<int>(result.dataSource) - 1, static_cast<int>(destination));
     }
     if (result.deliverData && result.messaging && messengers[destination] != nullptr) {
         if (destination == 2 && result.dataSize >= 1 &&
-            plaintext[1] == static_cast<std::uint8_t>(lmcp::MessageKind::Subscribe)) ++cSubscribes;
+            plaintext[1] == static_cast<std::uint8_t>(LMCP::MessageKind::Subscribe)) ++cSubscribes;
         if (destination == 0 && result.dataSize >= 1 && aUnsubscribed &&
-            plaintext[1] == static_cast<std::uint8_t>(lmcp::MessageKind::Response) &&
-            result.dataSize >= 3 && ((plaintext[2] << 8) | plaintext[3]) == lmcp::topicId("telemetry"))
+            plaintext[1] == static_cast<std::uint8_t>(LMCP::MessageKind::Response) &&
+            result.dataSize >= 3 && ((plaintext[2] << 8) | plaintext[3]) == LMCP::topicId("telemetry"))
             aGotUnsubscribeAnswer = true;
         messengers[destination]->receive(result.dataSource, plaintext + 1, result.dataSize, now);
     }
-    lmcp::PacketHeader header{};
-    if (lmcp::readHeader(bytes.data(), bytes.size(), header) &&
-        result.check == lmcp::ProcessResult::Accepted) {
-        if (destination == 2 && header.messageType == static_cast<uint8_t>(lmcp::MessageType::RREQ))
+    LMCP::PacketHeader header{};
+    if (LMCP::readHeader(bytes.data(), bytes.size(), header) &&
+        result.check == LMCP::ProcessResult::Accepted) {
+        if (destination == 2 && header.messageType == static_cast<uint8_t>(LMCP::MessageType::RREQ))
             cReceivedRequest = true;
-        if (destination == 0 && header.messageType == static_cast<uint8_t>(lmcp::MessageType::RREP))
+        if (destination == 0 && header.messageType == static_cast<uint8_t>(LMCP::MessageType::RREP))
             aReceivedReply = true;
     }
     // A relay forwards a first copy without HACK; the forward is the hop
     // acknowledgement. See architecture.md §5.3.3.
-    lmcp::PacketHeader first{};
+    LMCP::PacketHeader first{};
     const bool forwardedSame = result.outgoingCount == 1 &&
-        lmcp::readHeader(outputs[0].bytes, outputs[0].size, first) &&
+        LMCP::readHeader(outputs[0].bytes, outputs[0].size, first) &&
         first.messageType == header.messageType && first.packetId == header.packetId;
     if (destination == 2 && result.hopAcknowledged) cAcked = true;
     if (destination == 1 && result.hopAcknowledged) bAcked = true;
     if (staticMode && result.staticRouteInstalled) {
-        lmcp::Src route{};
-        if (lmcp::readSrc(bytes.data() + lmcp::HEADER_SIZE,
-                          bytes.size() - lmcp::HEADER_SIZE, route)) {
+        LMCP::Src route{};
+        if (LMCP::readSrc(bytes.data() + LMCP::HEADER_SIZE,
+                          bytes.size() - LMCP::HEADER_SIZE, route)) {
             printStaticRoute(destination, route.nodeIds[0]);
             printStaticRoute(destination, route.nodeIds[route.nodeCount - 1]);
         }
@@ -413,15 +413,15 @@ void onReceive(unsigned destination, Ptr<const Packet> packet) {
             plaintext[1] == 0x42 && plaintext[2] == 0x10 && plaintext[3] == 0x20)
             cReceivedData = true;
         if (destination == 0 && result.deliveryAcknowledged) aGotDeliveryAck = true;
-        if (destination == 1 && header.messageType == static_cast<uint8_t>(lmcp::MessageType::DATA) &&
+        if (destination == 1 && header.messageType == static_cast<uint8_t>(LMCP::MessageType::DATA) &&
             forwardedSame) relayForwardedData = true;
         if (staticMode) {
-            if (destination == 2 && header.messageType == static_cast<uint8_t>(lmcp::MessageType::PING) &&
-                result.check == lmcp::ProcessResult::Accepted) cReceivedPing = true;
+            if (destination == 2 && header.messageType == static_cast<uint8_t>(LMCP::MessageType::PING) &&
+                result.check == LMCP::ProcessResult::Accepted) cReceivedPing = true;
             if (destination == 0 && result.pongReceived) aGotPong = true;
-            if (destination == 1 && header.messageType == static_cast<uint8_t>(lmcp::MessageType::PING) &&
+            if (destination == 1 && header.messageType == static_cast<uint8_t>(LMCP::MessageType::PING) &&
                 forwardedSame) bForwardedPing = true;
-            if (destination == 1 && header.messageType == static_cast<uint8_t>(lmcp::MessageType::PONG) &&
+            if (destination == 1 && header.messageType == static_cast<uint8_t>(LMCP::MessageType::PONG) &&
                 forwardedSame) bForwardedPong = true;
         }
     }
@@ -441,8 +441,8 @@ int main(int argc, char** argv) {
     command.AddValue("messaging", "Authenticate, then request and subscribe with application messaging", messagingMode);
     command.Parse(argc, argv);
     if (messagingMode) secureMode = true;
-    lmcp::RouteEntry aRoutes[3]{}, bRoutes[3]{}, cRoutes[3]{};
-    lmcp::DuplicateRecord aSeen[12]{}, bSeen[12]{}, cSeen[12]{};
+    LMCP::RouteEntry aRoutes[3]{}, bRoutes[3]{}, cRoutes[3]{};
+    LMCP::DuplicateRecord aSeen[12]{}, bSeen[12]{}, cSeen[12]{};
     std::uint32_t aStored = 0, bStored = 0, cStored = 4;
     std::uint8_t rootSeed[32]{}, aSeed[32]{}, bSeed[32]{}, cSeed[32]{};
     rootSeed[0] = 1; aSeed[0] = 2; bSeed[0] = 4; cSeed[0] = 3;
@@ -452,7 +452,7 @@ int main(int argc, char** argv) {
     crypto_ed25519_key_pair(aPrivate, aPublic, aSeed);
     crypto_ed25519_key_pair(bPrivate, bPublic, bSeed);
     crypto_ed25519_key_pair(cPrivate, cPublic, cSeed);
-    lmcp::IdentityRecord aRecord{}, bRecord{}, cRecord{};
+    LMCP::IdentityRecord aRecord{}, bRecord{}, cRecord{};
     aRecord.networkId = bRecord.networkId = cRecord.networkId = 0x1234;
     aRecord.nodeId = 1; bRecord.nodeId = 2; cRecord.nodeId = 3;
     aRecord.roles = staticMode ? 6 : 4;
@@ -466,41 +466,41 @@ int main(int argc, char** argv) {
     signRecord(cRecord, rootPrivate);
     administratorKey = &aPrivate;
     std::uint8_t aRandomByte = 1, cRandomByte = 91;
-    lmcp::RandomSource aRandom(randomBytes, &aRandomByte), cRandom(randomBytes, &cRandomByte);
-    lmcp::KnownIdentity aKnown[2]{}, bKnown[2]{}, cKnown[2]{};
-    lmcp::IdentityStore aStore(aKnown, 2), bStore(bKnown, 2), cStore(cKnown, 2);
-    lmcp::AuthenticationAttempt aAuth(aRecord, aPrivate, rootPublic, aRandom, aStore);
-    lmcp::AuthenticationAttempt cAuth(cRecord, cPrivate, rootPublic, cRandom, cStore);
+    LMCP::RandomSource aRandom(randomBytes, &aRandomByte), cRandom(randomBytes, &cRandomByte);
+    LMCP::KnownIdentity aKnown[2]{}, bKnown[2]{}, cKnown[2]{};
+    LMCP::IdentityStore aStore(aKnown, 2), bStore(bKnown, 2), cStore(cKnown, 2);
+    LMCP::AuthenticationAttempt aAuth(aRecord, aPrivate, rootPublic, aRandom, aStore);
+    LMCP::AuthenticationAttempt cAuth(cRecord, cPrivate, rootPublic, cRandom, cStore);
     std::uint8_t aWindow[4]{}, cWindow[4]{};
-    lmcp::Session aSession(aWindow, sizeof(aWindow)), cSession(cWindow, sizeof(cWindow));
+    LMCP::Session aSession(aWindow, sizeof(aWindow)), cSession(cWindow, sizeof(cWindow));
     StoredStatic aSaved{}, bSaved{}, cSaved{};
-    lmcp::StaticCounterRecord aCounters[4]{}, bCounters[4]{}, cCounters[4]{};
-    lmcp::StaticRouteState aStatic(aCounters, 4, 0, saveStatic, &aSaved);
-    lmcp::StaticRouteState bStatic(bCounters, 4, 0, saveStatic, &bSaved);
-    lmcp::StaticRouteState cStatic(cCounters, 4, 0, saveStatic, &cSaved);
-    lmcp::Node a(1, 0x1234, 2, aRoutes, 3, aSeen, 12, 10000, aStored,
+    LMCP::StaticCounterRecord aCounters[4]{}, bCounters[4]{}, cCounters[4]{};
+    LMCP::StaticRouteState aStatic(aCounters, 4, 0, saveStatic, &aSaved);
+    LMCP::StaticRouteState bStatic(bCounters, 4, 0, saveStatic, &bSaved);
+    LMCP::StaticRouteState cStatic(cCounters, 4, 0, saveStatic, &cSaved);
+    LMCP::Node a(1, 0x1234, 2, aRoutes, 3, aSeen, 12, 10000, aStored,
                  saveSequence, &aStored, &aSession, 1, nullptr, nullptr, &aAuth,
                  &aStore, rootPublic, &aRecord, staticMode ? &aStatic : nullptr);
-    lmcp::Node b(2, 0x1234, 2, bRoutes, 3, bSeen, 12, 10000, bStored,
+    LMCP::Node b(2, 0x1234, 2, bRoutes, 3, bSeen, 12, 10000, bStored,
                  saveSequence, &bStored, nullptr, 0, nullptr, nullptr, nullptr,
                  &bStore, rootPublic, &bRecord, staticMode ? &bStatic : nullptr);
-    lmcp::Node c(3, 0x1234, 2, cRoutes, 3, cSeen, 12, 10000, cStored,
+    LMCP::Node c(3, 0x1234, 2, cRoutes, 3, cSeen, 12, 10000, cStored,
                  saveSequence, &cStored, &cSession, 1, nullptr, nullptr, &cAuth,
                  &cStore, rootPublic, &cRecord, staticMode ? &cStatic : nullptr);
     if (!a.start(0, 0) || !b.start(0, 0) || !c.start(0, 0)) return 1;
     nodes = {&a, &b, &c};
     if (benchMode && (!a.ignore(3) || !c.ignore(1))) return 1;
 
-    lmcp::MessengerSettings settings = lmcp::defaultMessengerSettings();
+    LMCP::MessengerSettings settings = LMCP::defaultMessengerSettings();
     settings.responseWait = 5000;
     settings.publishDataEvery = 3;
-    lmcp::OfferedTopic aTopics[1]{}, cTopics[2]{};
-    lmcp::OutstandingRequest aRequests[2]{}, cRequests[1]{};
-    lmcp::PublisherSubscription aPublished[1]{}, cPublished[2]{};
-    lmcp::SubscriberSubscription aSubscribed[2]{}, cSubscribed[1]{};
-    lmcp::Messenger aMessenger(a, messengerTransmit, &endpointIndex[0], messageEvent, nullptr,
+    LMCP::OfferedTopic aTopics[1]{}, cTopics[2]{};
+    LMCP::OutstandingRequest aRequests[2]{}, cRequests[1]{};
+    LMCP::PublisherSubscription aPublished[1]{}, cPublished[2]{};
+    LMCP::SubscriberSubscription aSubscribed[2]{}, cSubscribed[1]{};
+    LMCP::Messenger aMessenger(a, messengerTransmit, &endpointIndex[0], messageEvent, nullptr,
                                aTopics, 1, aRequests, 2, aPublished, 1, aSubscribed, 2, settings);
-    lmcp::Messenger cMessenger(c, messengerTransmit, &endpointIndex[2], nullptr, nullptr,
+    LMCP::Messenger cMessenger(c, messengerTransmit, &endpointIndex[2], nullptr, nullptr,
                                cTopics, 2, cRequests, 1, cPublished, 2, cSubscribed, 1, settings);
     if (messagingMode) {
         if (!cMessenger.offer("battery", answerBattery, nullptr, nullptr) ||
@@ -534,7 +534,7 @@ int main(int argc, char** argv) {
         Simulator::Schedule(Seconds(1), &installStaticRoute);
         Simulator::Schedule(Seconds(8), &beginAuthentication);
     } else {
-        lmcp::OutgoingPacket request{};
+        LMCP::OutgoingPacket request{};
         if (!a.requestRoute(3, 2, 0, request)) return 1;
         std::vector<uint8_t> first(request.bytes, request.bytes + request.size);
         Simulator::Schedule(Seconds(1), &transmit, 0u, first);
@@ -550,10 +550,10 @@ int main(int argc, char** argv) {
         b.routes().select(3) != nullptr && b.routes().select(3)->nextHopId == 3 &&
         b.routes().select(1) != nullptr && b.routes().select(1)->nextHopId == 1 &&
         c.routes().select(1) != nullptr && c.routes().select(1)->nextHopId == 2;
-    const auto* aToC = a.routes().find(3, lmcp::RouteType::Static);
-    const auto* bToC = b.routes().find(3, lmcp::RouteType::Static);
-    const auto* bToA = b.routes().find(1, lmcp::RouteType::Static);
-    const auto* cToA = c.routes().find(1, lmcp::RouteType::Static);
+    const auto* aToC = a.routes().find(3, LMCP::RouteType::Static);
+    const auto* bToC = b.routes().find(3, LMCP::RouteType::Static);
+    const auto* bToA = b.routes().find(1, LMCP::RouteType::Static);
+    const auto* cToA = c.routes().find(1, LMCP::RouteType::Static);
     const bool staticPassed = !cHeardA && !cReceivedRequest &&
         aToC != nullptr && aToC->nextHopId == 2 && aToC->hopCount == 2 &&
         bToC != nullptr && bToC->nextHopId == 3 &&

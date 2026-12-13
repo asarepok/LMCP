@@ -26,83 +26,83 @@ const std::array<std::uint8_t, 103> encoded = {{
     0xb8, 0xb9, 0xba, 0xbb, 0xbc, 0xbd, 0xbe, 0xbf
 }};
 
-lmcp::IdentityRecord makeRecord() {
-    lmcp::IdentityRecord record{};
+LMCP::IdentityRecord makeRecord() {
+    LMCP::IdentityRecord record{};
     record.networkId = 0x1234;
     record.nodeId = 0x5678;
     record.roles = 0x05;
     record.recordVersion = 0x9abc;
-    for (std::size_t i = 0; i < lmcp::SIGNING_PUBLIC_KEY_SIZE; ++i) {
+    for (std::size_t i = 0; i < LMCP::SIGNING_PUBLIC_KEY_SIZE; ++i) {
         record.publicSigningKey[i] = static_cast<std::uint8_t>(i);
     }
-    for (std::size_t i = 0; i < lmcp::ROOT_SIGNATURE_SIZE; ++i) {
+    for (std::size_t i = 0; i < LMCP::ROOT_SIGNATURE_SIZE; ++i) {
         record.rootSignature[i] = static_cast<std::uint8_t>(0x80 + i);
     }
     return record;
 }
 
-void assertRecordsEqual(const lmcp::IdentityRecord& expected, const lmcp::IdentityRecord& actual) {
+void assertRecordsEqual(const LMCP::IdentityRecord& expected, const LMCP::IdentityRecord& actual) {
     TEST_ASSERT_EQUAL_HEX16(expected.networkId, actual.networkId);
     TEST_ASSERT_EQUAL_HEX16(expected.nodeId, actual.nodeId);
     TEST_ASSERT_EQUAL_HEX8(expected.roles, actual.roles);
     TEST_ASSERT_EQUAL_HEX16(expected.recordVersion, actual.recordVersion);
     TEST_ASSERT_EQUAL_HEX8_ARRAY(expected.publicSigningKey, actual.publicSigningKey,
-                                 lmcp::SIGNING_PUBLIC_KEY_SIZE);
+                                 LMCP::SIGNING_PUBLIC_KEY_SIZE);
     TEST_ASSERT_EQUAL_HEX8_ARRAY(expected.rootSignature, actual.rootSignature,
-                                 lmcp::ROOT_SIGNATURE_SIZE);
+                                 LMCP::ROOT_SIGNATURE_SIZE);
 }
 
 void test_writes_identity_record_in_wire_order() {
     const auto record = makeRecord();
-    std::array<std::uint8_t, lmcp::IDENTITY_RECORD_SIZE + 1> bytes{};
+    std::array<std::uint8_t, LMCP::IDENTITY_RECORD_SIZE + 1> bytes{};
     bytes.back() = 0x7e;
-    TEST_ASSERT_TRUE(lmcp::writeIdentityRecord(record, bytes.data(), bytes.size()));
+    TEST_ASSERT_TRUE(LMCP::writeIdentityRecord(record, bytes.data(), bytes.size()));
     TEST_ASSERT_EQUAL_HEX8_ARRAY(encoded.data(), bytes.data(), encoded.size());
     TEST_ASSERT_EQUAL_HEX8(0x7e, bytes.back());
 }
 
 void test_reads_identity_record_fields() {
     const auto expected = makeRecord();
-    lmcp::IdentityRecord actual{};
-    TEST_ASSERT_TRUE(lmcp::readIdentityRecord(encoded.data(), encoded.size(), actual));
+    LMCP::IdentityRecord actual{};
+    TEST_ASSERT_TRUE(LMCP::readIdentityRecord(encoded.data(), encoded.size(), actual));
     assertRecordsEqual(expected, actual);
 }
 
 void test_short_or_missing_write_does_not_change_buffer() {
     const auto record = makeRecord();
-    std::array<std::uint8_t, lmcp::IDENTITY_RECORD_SIZE> bytes;
+    std::array<std::uint8_t, LMCP::IDENTITY_RECORD_SIZE> bytes;
     bytes.fill(0x7e);
-    TEST_ASSERT_FALSE(lmcp::writeIdentityRecord(record, bytes.data(), bytes.size() - 1));
+    TEST_ASSERT_FALSE(LMCP::writeIdentityRecord(record, bytes.data(), bytes.size() - 1));
     TEST_ASSERT_EACH_EQUAL_HEX8(0x7e, bytes.data(), bytes.size());
-    TEST_ASSERT_FALSE(lmcp::writeIdentityRecord(record, nullptr, lmcp::IDENTITY_RECORD_SIZE));
+    TEST_ASSERT_FALSE(LMCP::writeIdentityRecord(record, nullptr, LMCP::IDENTITY_RECORD_SIZE));
 }
 
 void test_short_or_missing_read_does_not_change_record() {
     const auto expected = makeRecord();
     auto actual = expected;
-    TEST_ASSERT_FALSE(lmcp::readIdentityRecord(encoded.data(), encoded.size() - 1, actual));
+    TEST_ASSERT_FALSE(LMCP::readIdentityRecord(encoded.data(), encoded.size() - 1, actual));
     assertRecordsEqual(expected, actual);
-    TEST_ASSERT_FALSE(lmcp::readIdentityRecord(nullptr, lmcp::IDENTITY_RECORD_SIZE, actual));
+    TEST_ASSERT_FALSE(LMCP::readIdentityRecord(nullptr, LMCP::IDENTITY_RECORD_SIZE, actual));
     assertRecordsEqual(expected, actual);
 }
 
 void test_modi_body() {
-    const lmcp::Modi message{makeRecord()};
-    std::array<std::uint8_t, lmcp::MODI_BODY_SIZE + 1> bytes{};
+    const LMCP::Modi message{makeRecord()};
+    std::array<std::uint8_t, LMCP::MODI_BODY_SIZE + 1> bytes{};
     bytes.back() = 0x7e;
-    TEST_ASSERT_TRUE(lmcp::writeModi(message, bytes.data(), lmcp::MODI_BODY_SIZE));
+    TEST_ASSERT_TRUE(LMCP::writeModi(message, bytes.data(), LMCP::MODI_BODY_SIZE));
     TEST_ASSERT_EQUAL_HEX8_ARRAY(encoded.data(), bytes.data(), encoded.size());
     TEST_ASSERT_EQUAL_HEX8(0x7e, bytes.back());
-    lmcp::Modi decoded{};
-    TEST_ASSERT_TRUE(lmcp::readModi(encoded.data(), encoded.size(), decoded));
+    LMCP::Modi decoded{};
+    TEST_ASSERT_TRUE(LMCP::readModi(encoded.data(), encoded.size(), decoded));
     assertRecordsEqual(message.identity, decoded.identity);
 
     bytes.fill(0x7e);
-    TEST_ASSERT_FALSE(lmcp::writeModi(message, nullptr, lmcp::MODI_BODY_SIZE));
-    TEST_ASSERT_FALSE(lmcp::writeModi(message, bytes.data(), lmcp::MODI_BODY_SIZE - 1));
+    TEST_ASSERT_FALSE(LMCP::writeModi(message, nullptr, LMCP::MODI_BODY_SIZE));
+    TEST_ASSERT_FALSE(LMCP::writeModi(message, bytes.data(), LMCP::MODI_BODY_SIZE - 1));
     TEST_ASSERT_EACH_EQUAL_HEX8(0x7e, bytes.data(), bytes.size());
-    TEST_ASSERT_FALSE(lmcp::readModi(nullptr, lmcp::MODI_BODY_SIZE, decoded));
-    TEST_ASSERT_FALSE(lmcp::readModi(bytes.data(), lmcp::MODI_BODY_SIZE - 1, decoded));
+    TEST_ASSERT_FALSE(LMCP::readModi(nullptr, LMCP::MODI_BODY_SIZE, decoded));
+    TEST_ASSERT_FALSE(LMCP::readModi(bytes.data(), LMCP::MODI_BODY_SIZE - 1, decoded));
     assertRecordsEqual(message.identity, decoded.identity);
 }
 
@@ -120,27 +120,27 @@ void test_checks_root_signature_and_rejects_changes() {
     };
     auto record = makeRecord();
     for (std::size_t i = 0; i < sizeof(signature); ++i) record.rootSignature[i] = signature[i];
-    TEST_ASSERT_TRUE(lmcp::verifyIdentityRecord(record, rootKey));
-    TEST_ASSERT_TRUE(lmcp::verifyPeerIdentity(record, rootKey, 0x1234, 0x5678));
-    TEST_ASSERT_FALSE(lmcp::verifyPeerIdentity(record, rootKey, 0x1235, 0x5678));
-    TEST_ASSERT_FALSE(lmcp::verifyPeerIdentity(record, rootKey, 0x1234, 0x5679));
-    TEST_ASSERT_FALSE(lmcp::verifyPeerIdentity(record, nullptr, 0x1234, 0x5678));
-    TEST_ASSERT_FALSE(lmcp::verifyIdentityRecord(record, nullptr));
+    TEST_ASSERT_TRUE(LMCP::verifyIdentityRecord(record, rootKey));
+    TEST_ASSERT_TRUE(LMCP::verifyPeerIdentity(record, rootKey, 0x1234, 0x5678));
+    TEST_ASSERT_FALSE(LMCP::verifyPeerIdentity(record, rootKey, 0x1235, 0x5678));
+    TEST_ASSERT_FALSE(LMCP::verifyPeerIdentity(record, rootKey, 0x1234, 0x5679));
+    TEST_ASSERT_FALSE(LMCP::verifyPeerIdentity(record, nullptr, 0x1234, 0x5678));
+    TEST_ASSERT_FALSE(LMCP::verifyIdentityRecord(record, nullptr));
     auto changed = record; changed.networkId ^= 1;
-    TEST_ASSERT_FALSE(lmcp::verifyIdentityRecord(changed, rootKey));
+    TEST_ASSERT_FALSE(LMCP::verifyIdentityRecord(changed, rootKey));
     changed = record; changed.nodeId ^= 1;
-    TEST_ASSERT_FALSE(lmcp::verifyIdentityRecord(changed, rootKey));
+    TEST_ASSERT_FALSE(LMCP::verifyIdentityRecord(changed, rootKey));
     changed = record; changed.roles ^= 1;
-    TEST_ASSERT_FALSE(lmcp::verifyIdentityRecord(changed, rootKey));
+    TEST_ASSERT_FALSE(LMCP::verifyIdentityRecord(changed, rootKey));
     changed = record; changed.recordVersion ^= 1;
-    TEST_ASSERT_FALSE(lmcp::verifyIdentityRecord(changed, rootKey));
+    TEST_ASSERT_FALSE(LMCP::verifyIdentityRecord(changed, rootKey));
     changed = record; changed.publicSigningKey[0] ^= 1;
-    TEST_ASSERT_FALSE(lmcp::verifyIdentityRecord(changed, rootKey));
+    TEST_ASSERT_FALSE(LMCP::verifyIdentityRecord(changed, rootKey));
     changed = record; changed.rootSignature[0] ^= 1;
-    TEST_ASSERT_FALSE(lmcp::verifyIdentityRecord(changed, rootKey));
-    TEST_ASSERT_FALSE(lmcp::verifyPeerIdentity(changed, rootKey, 0x1234, 0x5678));
+    TEST_ASSERT_FALSE(LMCP::verifyIdentityRecord(changed, rootKey));
+    TEST_ASSERT_FALSE(LMCP::verifyPeerIdentity(changed, rootKey, 0x1234, 0x5678));
     std::uint8_t otherKey[32]{};
-    TEST_ASSERT_FALSE(lmcp::verifyIdentityRecord(record, otherKey));
+    TEST_ASSERT_FALSE(LMCP::verifyIdentityRecord(record, otherKey));
 }
 
 // Fixed test keys make the signed records repeatable. Never use these keys on a network.
@@ -149,63 +149,63 @@ void test_identity_store_accepts_only_valid_current_records() {
     std::uint8_t privateKey[64];
     std::uint8_t rootKey[32];
     crypto_ed25519_key_pair(privateKey, rootKey, seed);
-    auto sign = [&](lmcp::IdentityRecord& record) {
-        std::uint8_t bytes[lmcp::IDENTITY_RECORD_SIZE];
-        lmcp::writeIdentityRecord(record, bytes, sizeof(bytes));
+    auto sign = [&](LMCP::IdentityRecord& record) {
+        std::uint8_t bytes[LMCP::IDENTITY_RECORD_SIZE];
+        LMCP::writeIdentityRecord(record, bytes, sizeof(bytes));
         crypto_ed25519_sign(record.rootSignature, privateKey, bytes,
-                            lmcp::IDENTITY_RECORD_SIZE - lmcp::ROOT_SIGNATURE_SIZE);
+                            LMCP::IDENTITY_RECORD_SIZE - LMCP::ROOT_SIGNATURE_SIZE);
     };
 
-    lmcp::KnownIdentity entries[2]{};
-    lmcp::IdentityStore store(entries, 2);
+    LMCP::KnownIdentity entries[2]{};
+    LMCP::IdentityStore store(entries, 2);
     auto first = makeRecord();
     first.recordVersion = 1;
     sign(first);
     TEST_ASSERT_NULL(store.find(first.nodeId));
-    TEST_ASSERT_TRUE(store.accept(first, rootKey, 0x1234, 0x5678) == lmcp::IdentityResult::Accepted);
+    TEST_ASSERT_TRUE(store.accept(first, rootKey, 0x1234, 0x5678) == LMCP::IdentityResult::Accepted);
     TEST_ASSERT_EQUAL_UINT16(1, store.find(first.nodeId)->recordVersion);
     TEST_ASSERT_EQUAL_HEX8(0x05, store.find(first.nodeId)->roles);
-    TEST_ASSERT_TRUE(store.accept(first, rootKey, 0x1234, 0x5678) == lmcp::IdentityResult::Accepted);
+    TEST_ASSERT_TRUE(store.accept(first, rootKey, 0x1234, 0x5678) == LMCP::IdentityResult::Accepted);
 
     auto newer = first;
     newer.recordVersion = 2;
     newer.roles = 0x01;
-    TEST_ASSERT_TRUE(store.accept(newer, rootKey, 0x1234, 0x5678) == lmcp::IdentityResult::Invalid);
+    TEST_ASSERT_TRUE(store.accept(newer, rootKey, 0x1234, 0x5678) == LMCP::IdentityResult::Invalid);
     TEST_ASSERT_EQUAL_UINT16(1, store.find(first.nodeId)->recordVersion);
     TEST_ASSERT_EQUAL_HEX8(0x05, store.find(first.nodeId)->roles);
     auto reserved = newer;
     reserved.roles = 0x80;
     sign(reserved);
-    TEST_ASSERT_TRUE(store.accept(reserved, rootKey, 0x1234, 0x5678) == lmcp::IdentityResult::Invalid);
+    TEST_ASSERT_TRUE(store.accept(reserved, rootKey, 0x1234, 0x5678) == LMCP::IdentityResult::Invalid);
     TEST_ASSERT_EQUAL_UINT16(1, store.find(first.nodeId)->recordVersion);
     TEST_ASSERT_EQUAL_HEX8(0x05, store.find(first.nodeId)->roles);
     sign(newer);
-    TEST_ASSERT_TRUE(store.accept(newer, rootKey, 0x1235, 0x5678) == lmcp::IdentityResult::Invalid);
-    TEST_ASSERT_TRUE(store.accept(newer, rootKey, 0x1234, 0x5679) == lmcp::IdentityResult::Invalid);
-    TEST_ASSERT_TRUE(store.accept(newer, rootKey, 0x1234, 0x5678) == lmcp::IdentityResult::Accepted);
+    TEST_ASSERT_TRUE(store.accept(newer, rootKey, 0x1235, 0x5678) == LMCP::IdentityResult::Invalid);
+    TEST_ASSERT_TRUE(store.accept(newer, rootKey, 0x1234, 0x5679) == LMCP::IdentityResult::Invalid);
+    TEST_ASSERT_TRUE(store.accept(newer, rootKey, 0x1234, 0x5678) == LMCP::IdentityResult::Accepted);
     TEST_ASSERT_EQUAL_UINT16(2, store.find(first.nodeId)->recordVersion);
     TEST_ASSERT_EQUAL_HEX8(0x01, store.find(first.nodeId)->roles);
-    TEST_ASSERT_TRUE(store.accept(first, rootKey, 0x1234, 0x5678) == lmcp::IdentityResult::OlderVersion);
+    TEST_ASSERT_TRUE(store.accept(first, rootKey, 0x1234, 0x5678) == LMCP::IdentityResult::OlderVersion);
     TEST_ASSERT_EQUAL_HEX8(0x01, store.find(first.nodeId)->roles);
 
     auto second = first;
     second.nodeId = 0x7777;
     sign(second);
-    TEST_ASSERT_TRUE(store.accept(second, rootKey, 0x1234, 0x7777) == lmcp::IdentityResult::Accepted);
+    TEST_ASSERT_TRUE(store.accept(second, rootKey, 0x1234, 0x7777) == LMCP::IdentityResult::Accepted);
     auto third = second;
     third.nodeId = 0x8888;
     sign(third);
-    TEST_ASSERT_TRUE(store.accept(third, rootKey, 0x1234, 0x8888) == lmcp::IdentityResult::Full);
+    TEST_ASSERT_TRUE(store.accept(third, rootKey, 0x1234, 0x8888) == LMCP::IdentityResult::Full);
     TEST_ASSERT_NULL(store.find(third.nodeId));
     newer.recordVersion = 3;
     sign(newer);
-    TEST_ASSERT_TRUE(store.accept(newer, rootKey, 0x1234, 0x5678) == lmcp::IdentityResult::Accepted);
+    TEST_ASSERT_TRUE(store.accept(newer, rootKey, 0x1234, 0x5678) == LMCP::IdentityResult::Accepted);
     auto zero = first;
     zero.recordVersion = 0;
     sign(zero);
-    TEST_ASSERT_TRUE(store.accept(zero, rootKey, 0x1234, 0x5678) == lmcp::IdentityResult::Invalid);
-    lmcp::IdentityStore empty(nullptr, 2);
-    TEST_ASSERT_TRUE(empty.accept(first, rootKey, 0x1234, 0x5678) == lmcp::IdentityResult::Full);
+    TEST_ASSERT_TRUE(store.accept(zero, rootKey, 0x1234, 0x5678) == LMCP::IdentityResult::Invalid);
+    LMCP::IdentityStore empty(nullptr, 2);
+    TEST_ASSERT_TRUE(empty.accept(first, rootKey, 0x1234, 0x5678) == LMCP::IdentityResult::Full);
 }
 
 

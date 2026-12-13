@@ -1,4 +1,4 @@
-// Three complete nodes built with lmcp::Stack over simulated LoRa radios:
+// Three complete nodes built with LMCP::Stack over simulated LoRa radios:
 // drone (1) -> relay (2) -> ground (3). The ground station requests the
 // drone's battery reading and subscribes to its telemetry by name; Stack finds
 // the route, authenticates, retries and renews on its own.
@@ -33,7 +33,7 @@ constexpr uint8_t spreadingFactor = 7;
 constexpr unsigned SESSION_KEY_INTERFACE = 5;
 const char* names[3] = {"drone", "relay", "ground"};
 std::array<Ptr<SimpleEndDeviceLoraPhy>, 3> radios;
-std::array<lmcp::Stack*, 3> stacks{};
+std::array<LMCP::Stack*, 3> stacks{};
 std::map<uint64_t, unsigned> transmitters;
 LoraTxParameters tx;
 bool benchMode = false;
@@ -44,7 +44,7 @@ std::uint32_t lost = 0;
 bool subscribed = false;
 bool sendFailed = false;
 std::uint8_t altitude = 40;
-std::vector<std::array<uint8_t, lmcp::SESSION_VALUE_SIZE>> loggedSessions;
+std::vector<std::array<uint8_t, LMCP::SESSION_VALUE_SIZE>> loggedSessions;
 
 void emitBytes(unsigned interfaceId, const std::vector<uint8_t>& bytes, int source, int destination);
 
@@ -54,10 +54,10 @@ void logSessionKeys() {
     for (auto* stack : stacks) {
         if (stack == nullptr || stack->node() == nullptr) continue;
         for (std::uint16_t peer = 1; peer <= stacks.size(); ++peer) {
-            const lmcp::Session* session = stack->node()->sessionWith(peer);
+            const LMCP::Session* session = stack->node()->sessionWith(peer);
             if (session == nullptr || !session->isActive()) continue;
-            const lmcp::SessionKeys& keys = session->keys();
-            std::array<uint8_t, lmcp::SESSION_VALUE_SIZE> value{};
+            const LMCP::SessionKeys& keys = session->keys();
+            std::array<uint8_t, LMCP::SESSION_VALUE_SIZE> value{};
             std::copy(std::begin(keys.sessionValue()), std::end(keys.sessionValue()), value.begin());
             if (std::find(loggedSessions.begin(), loggedSessions.end(), value) != loggedSessions.end())
                 continue;
@@ -95,7 +95,7 @@ void listen(unsigned node) {
 }
 
 // What a board gives Stack, backed by the ns-3 radio and a map as flash.
-struct SimPlatform : lmcp::Platform {
+struct SimPlatform : LMCP::Platform {
     unsigned index = 0;
     std::map<std::string, std::vector<std::uint8_t>> flash;
     std::uint32_t nextRandom = 1;
@@ -141,7 +141,7 @@ struct SimPlatform : lmcp::Platform {
 std::array<SimPlatform, 3> platforms;
 
 void provision(const std::uint8_t (&rootPrivate)[64], const std::uint8_t (&rootPublic)[32]) {
-    const std::uint8_t roles[3] = {lmcp::ROLE_ENDPOINT, lmcp::ROLE_RELAY, lmcp::ROLE_ENDPOINT};
+    const std::uint8_t roles[3] = {LMCP::ROLE_ENDPOINT, LMCP::ROLE_RELAY, LMCP::ROLE_ENDPOINT};
     std::vector<std::uint8_t> nameList;
     for (unsigned i = 0; i < 3; ++i) {
         nameList.push_back(0);
@@ -155,23 +155,23 @@ void provision(const std::uint8_t (&rootPrivate)[64], const std::uint8_t (&rootP
         board.nextRandom = 1 + 97 * i;
         std::uint8_t seed[32]{}, key[64]{};
         seed[0] = static_cast<std::uint8_t>(i + 1);
-        lmcp::IdentityRecord record{};
+        LMCP::IdentityRecord record{};
         crypto_ed25519_key_pair(key, record.publicSigningKey, seed);
         record.networkId = 0x1234;
         record.nodeId = static_cast<std::uint16_t>(i + 1);
         record.roles = roles[i];
         record.recordVersion = 1;
-        std::uint8_t bytes[lmcp::IDENTITY_RECORD_SIZE]{};
-        lmcp::writeIdentityRecord(record, bytes, sizeof(bytes));
+        std::uint8_t bytes[LMCP::IDENTITY_RECORD_SIZE]{};
+        LMCP::writeIdentityRecord(record, bytes, sizeof(bytes));
         crypto_ed25519_sign(record.rootSignature, rootPrivate, bytes,
-                            lmcp::IDENTITY_RECORD_SIZE - lmcp::ROOT_SIGNATURE_SIZE);
-        lmcp::writeIdentityRecord(record, bytes, sizeof(bytes));
-        board.flash[lmcp::storage::IDENTITY].assign(bytes, bytes + sizeof(bytes));
-        board.flash[lmcp::storage::SIGNING_KEY].assign(key, key + sizeof(key));
-        board.flash[lmcp::storage::ROOT_KEY].assign(rootPublic, rootPublic + 32);
-        board.flash[lmcp::storage::SEQUENCE].assign(4, 0);
-        board.flash[lmcp::storage::PACKET_POSITION].assign(2, 0);
-        board.flash[lmcp::storage::NAMES] = nameList;
+                            LMCP::IDENTITY_RECORD_SIZE - LMCP::ROOT_SIGNATURE_SIZE);
+        LMCP::writeIdentityRecord(record, bytes, sizeof(bytes));
+        board.flash[LMCP::storage::IDENTITY].assign(bytes, bytes + sizeof(bytes));
+        board.flash[LMCP::storage::SIGNING_KEY].assign(key, key + sizeof(key));
+        board.flash[LMCP::storage::ROOT_KEY].assign(rootPublic, rootPublic + 32);
+        board.flash[LMCP::storage::SEQUENCE].assign(4, 0);
+        board.flash[LMCP::storage::PACKET_POSITION].assign(2, 0);
+        board.flash[LMCP::storage::NAMES] = nameList;
     }
 }
 
@@ -199,12 +199,12 @@ void poll() {
     Simulator::Schedule(MilliSeconds(10), &poll);
 }
 
-lmcp::ResponseStatus answerBattery(void*, std::uint16_t, const std::uint8_t*, std::size_t,
+LMCP::ResponseStatus answerBattery(void*, std::uint16_t, const std::uint8_t*, std::size_t,
                                    std::uint8_t* reply, std::size_t, std::size_t& size) {
     reply[0] = 0x0f;
     reply[1] = 0xa0;
     size = 2;
-    return lmcp::ResponseStatus::Ok;
+    return LMCP::ResponseStatus::Ok;
 }
 
 bool publishTelemetry(void*, std::uint16_t, std::uint8_t* update, std::size_t, std::size_t& size) {
@@ -215,27 +215,27 @@ bool publishTelemetry(void*, std::uint16_t, std::uint8_t* update, std::size_t, s
     return true;
 }
 
-void groundEvent(void*, const lmcp::StackEvent& event) {
-    if (event.type == lmcp::StackEventType::Connected)
+void groundEvent(void*, const LMCP::StackEvent& event) {
+    if (event.type == LMCP::StackEventType::Connected)
         std::cout << "STACK ground: connected to " << stacks[2]->nameOf(event.peer) << "\n";
-    if (event.type == lmcp::StackEventType::SendFailed) {
+    if (event.type == LMCP::StackEventType::SendFailed) {
         sendFailed = true;
         std::cout << "STACK ground: send to " << event.peer << " failed, error "
                   << static_cast<unsigned>(event.error) << "\n";
     }
-    if (event.type != lmcp::StackEventType::Message) return;
-    const lmcp::MessageEvent& message = *event.message;
-    if (message.type == lmcp::MessageEventType::Response && message.size == 2) {
+    if (event.type != LMCP::StackEventType::Message) return;
+    const LMCP::MessageEvent& message = *event.message;
+    if (message.type == LMCP::MessageEventType::Response && message.size == 2) {
         gotBattery = true;
         std::cout << "STACK ground: battery " << ((message.content[0] << 8) | message.content[1])
                   << " mV\n";
     }
-    if (message.type == lmcp::MessageEventType::SubscriptionStarted) {
+    if (message.type == LMCP::MessageEventType::SubscriptionStarted) {
         subscribed = true;
         std::cout << "STACK ground: subscribed to telemetry, every " << message.interval
                   << " ms, lease " << message.lease << " ms\n";
     }
-    if (message.type == lmcp::MessageEventType::Update && message.size == 3) {
+    if (message.type == LMCP::MessageEventType::Update && message.size == 3) {
         ++updates;
         lost = message.lost;
         std::cout << "STACK ground: telemetry #" << static_cast<unsigned>(message.sequence)
@@ -286,10 +286,10 @@ int main(int argc, char** argv) {
         radios[i]->SetReceiveOkCallback(MakeBoundCallback(&onReceive, i));
     }
 
-    lmcp::Stack drone(platforms[0]), relay(platforms[1]), ground(platforms[2]);
+    LMCP::Stack drone(platforms[0]), relay(platforms[1]), ground(platforms[2]);
     stacks = {&drone, &relay, &ground};
     for (auto* stack : stacks)
-        if (stack->begin() != lmcp::BeginResult::Ok) {
+        if (stack->begin() != LMCP::BeginResult::Ok) {
             std::cout << "FAIL: a node did not start\n";
             return 1;
         }
@@ -306,7 +306,7 @@ int main(int argc, char** argv) {
     Simulator::Run();
     Simulator::Destroy();
 
-    const lmcp::RouteEntry* route = ground.node()->routes().select(1);
+    const LMCP::RouteEntry* route = ground.node()->routes().select(1);
     const bool viaRelay = route != nullptr && route->nextHopId == 2 && route->hopCount == 2;
     std::cout << "SUMMARY: battery " << (gotBattery ? "ok" : "missing") << ", subscribed "
               << (subscribed ? "yes" : "no") << ", updates " << updates << ", lost " << lost

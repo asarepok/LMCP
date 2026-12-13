@@ -17,21 +17,21 @@ bool saveSequence(void*, std::uint32_t) { return true; }
 struct Fixture {
     std::uint8_t rootPrivate[64]{}, rootPublic[32]{};
     std::uint8_t aPrivate[64]{}, bPrivate[64]{};
-    lmcp::IdentityRecord aRecord{}, bRecord{};
+    LMCP::IdentityRecord aRecord{}, bRecord{};
     std::uint8_t aRandomByte = 1, bRandomByte = 91;
-    lmcp::RandomSource aRandom{randomBytes, &aRandomByte}, bRandom{randomBytes, &bRandomByte};
-    lmcp::KnownIdentity aKnown[2]{}, bKnown[2]{};
-    lmcp::IdentityStore aStore{aKnown, 2}, bStore{bKnown, 2};
-    lmcp::AuthenticationAttempt aAuth{aRecord, aPrivate, rootPublic, aRandom, aStore};
-    lmcp::AuthenticationAttempt bAuth{bRecord, bPrivate, rootPublic, bRandom, bStore};
+    LMCP::RandomSource aRandom{randomBytes, &aRandomByte}, bRandom{randomBytes, &bRandomByte};
+    LMCP::KnownIdentity aKnown[2]{}, bKnown[2]{};
+    LMCP::IdentityStore aStore{aKnown, 2}, bStore{bKnown, 2};
+    LMCP::AuthenticationAttempt aAuth{aRecord, aPrivate, rootPublic, aRandom, aStore};
+    LMCP::AuthenticationAttempt bAuth{bRecord, bPrivate, rootPublic, bRandom, bStore};
     std::uint8_t aWindow[4]{}, bWindow[4]{};
-    lmcp::Session aSession{aWindow, 4}, bSession{bWindow, 4};
-    lmcp::RouteEntry aRoutes[2]{}, bRoutes[2]{};
-    lmcp::DuplicateRecord aSeen[16]{}, bSeen[16]{};
-    lmcp::Node a{1, 0x1234, 2, aRoutes, 2, aSeen, 16, 1000, 0,
+    LMCP::Session aSession{aWindow, 4}, bSession{bWindow, 4};
+    LMCP::RouteEntry aRoutes[2]{}, bRoutes[2]{};
+    LMCP::DuplicateRecord aSeen[16]{}, bSeen[16]{};
+    LMCP::Node a{1, 0x1234, 2, aRoutes, 2, aSeen, 16, 1000, 0,
                  saveSequence, nullptr, &aSession, 1, nullptr, nullptr, &aAuth,
                  &aStore, rootPublic, &aRecord};
-    lmcp::Node b{2, 0x1234, 2, bRoutes, 2, bSeen, 16, 1000, 0,
+    LMCP::Node b{2, 0x1234, 2, bRoutes, 2, bSeen, 16, 1000, 0,
                  saveSequence, nullptr, &bSession, 1, nullptr, nullptr, &bAuth,
                  &bStore, rootPublic, &bRecord};
 
@@ -54,17 +54,17 @@ struct Fixture {
         a.start(0, 0); b.start(0, 0);
     }
 
-    void sign(lmcp::IdentityRecord& record) {
-        std::uint8_t bytes[lmcp::IDENTITY_RECORD_SIZE]{};
-        lmcp::writeIdentityRecord(record, bytes, sizeof(bytes));
+    void sign(LMCP::IdentityRecord& record) {
+        std::uint8_t bytes[LMCP::IDENTITY_RECORD_SIZE]{};
+        LMCP::writeIdentityRecord(record, bytes, sizeof(bytes));
         crypto_ed25519_sign(record.rootSignature, rootPrivate, bytes,
-                            lmcp::IDENTITY_RECORD_SIZE - lmcp::ROOT_SIGNATURE_SIZE);
+                            LMCP::IDENTITY_RECORD_SIZE - LMCP::ROOT_SIGNATURE_SIZE);
     }
 };
 
 void test_node_authentication_data_and_health() {
     Fixture f;
-    lmcp::OutgoingPacket start{}, reply[2]{}, finish[2]{}, ack[2]{}, spare[2]{}, data{};
+    LMCP::OutgoingPacket start{}, reply[2]{}, finish[2]{}, ack[2]{}, spare[2]{}, data{};
     std::uint8_t aBody[256]{}, bBody[256]{};
     TEST_ASSERT_TRUE(f.a.beginAuthentication(2, 0, start));
     auto atB = f.b.receive(start.bytes, start.size, 1, false, reply, bBody, sizeof(bBody));
@@ -78,11 +78,11 @@ void test_node_authentication_data_and_health() {
     TEST_ASSERT_TRUE(finished.sessionEstablished);
     TEST_ASSERT_TRUE(f.bSession.isActive());
     TEST_ASSERT_EQUAL_UINT8(1, finished.outgoingCount);
-    lmcp::OutgoingPacket retry{};
+    LMCP::OutgoingPacket retry{};
     TEST_ASSERT_TRUE(f.a.retryAuthenticationFinish(retry));
     TEST_ASSERT_EQUAL_MEMORY(finish[0].bytes, retry.bytes, retry.size);
     finished = f.b.receive(retry.bytes, retry.size, 4, false, ack, bBody, sizeof(bBody));
-    TEST_ASSERT_TRUE(finished.check == lmcp::ProcessResult::Repeated);
+    TEST_ASSERT_TRUE(finished.check == LMCP::ProcessResult::Repeated);
     TEST_ASSERT_EQUAL_UINT8(1, finished.outgoingCount);
     auto confirmed = f.a.receive(ack[0].bytes, ack[0].size, 4, false, spare, aBody, sizeof(aBody));
     TEST_ASSERT_TRUE(confirmed.sessionEstablished);
@@ -101,7 +101,7 @@ void test_node_authentication_data_and_health() {
     TEST_ASSERT_FALSE(repeated.deliverData);
     TEST_ASSERT_EQUAL_UINT8(2, repeated.outgoingCount);
 
-    lmcp::OutgoingPacket ping{};
+    LMCP::OutgoingPacket ping{};
     TEST_ASSERT_TRUE(f.a.sendPing(2, 9, ping));
     auto pingAtB = f.b.receive(ping.bytes, ping.size, 10, false, reply, bBody, sizeof(bBody));
     TEST_ASSERT_EQUAL_UINT8(2, pingAtB.outgoingCount);
@@ -119,14 +119,14 @@ void test_node_authentication_data_and_health() {
     TEST_ASSERT_TRUE(received.deliverData);
     TEST_ASSERT_EQUAL_UINT(223, received.dataSize);
     TEST_ASSERT_FALSE(f.a.sendData(0xffff, payload, sizeof(payload), false, false, 14, data));
-    TEST_ASSERT_TRUE(f.a.lastSendError() == lmcp::SendError::NoRoute);
+    TEST_ASSERT_TRUE(f.a.lastSendError() == LMCP::SendError::NoRoute);
     std::uint8_t oversized[224]{};
     TEST_ASSERT_FALSE(f.a.sendData(2, oversized, sizeof(oversized), false, false, 14, data));
-    TEST_ASSERT_TRUE(f.a.lastSendError() == lmcp::SendError::TooLarge);
+    TEST_ASSERT_TRUE(f.a.lastSendError() == LMCP::SendError::TooLarge);
     TEST_ASSERT_TRUE(f.a.abandonDeliveryWait() == false);
     TEST_ASSERT_TRUE(f.aSession.setExpiry(15));
     TEST_ASSERT_FALSE(f.a.sendData(2, payload, sizeof(payload), false, false, 15, data));
-    TEST_ASSERT_TRUE(f.a.lastSendError() == lmcp::SendError::NoSession);
+    TEST_ASSERT_TRUE(f.a.lastSendError() == LMCP::SendError::NoSession);
     TEST_ASSERT_FALSE(f.aSession.isActive());
 }
 
@@ -136,26 +136,26 @@ void test_identity_update_changes_roles_and_rejects_older_record() {
     newer.recordVersion = 2;
     newer.roles = 5;
     f.sign(newer);
-    lmcp::OutgoingPacket update{}, forwarded[2]{};
+    LMCP::OutgoingPacket update{}, forwarded[2]{};
     std::uint8_t body[4]{};
     TEST_ASSERT_TRUE(f.a.broadcastIdentityUpdate(newer, 1, update));
     auto received = f.b.receive(update.bytes, update.size, 2, false, forwarded, body, sizeof(body));
-    TEST_ASSERT_TRUE(received.check == lmcp::ProcessResult::Accepted);
+    TEST_ASSERT_TRUE(received.check == LMCP::ProcessResult::Accepted);
     TEST_ASSERT_EQUAL_UINT8(1, received.outgoingCount);
     TEST_ASSERT_EQUAL_UINT16(2, f.bStore.find(1)->recordVersion);
     TEST_ASSERT_EQUAL_UINT8(5, f.bStore.find(1)->roles);
     received = f.b.receive(update.bytes, update.size, 3, false, forwarded, body, sizeof(body));
-    TEST_ASSERT_TRUE(received.check == lmcp::ProcessResult::Repeated);
+    TEST_ASSERT_TRUE(received.check == LMCP::ProcessResult::Repeated);
     TEST_ASSERT_EQUAL_UINT8(0, received.outgoingCount);
 
     auto ownUpdate = f.bRecord;
     ownUpdate.recordVersion = 2;
     ownUpdate.roles = 5;
     f.sign(ownUpdate);
-    TEST_ASSERT_TRUE(lmcp::writeModi({ownUpdate}, update.bytes + lmcp::HEADER_SIZE,
-                                      lmcp::MODI_BODY_SIZE));
+    TEST_ASSERT_TRUE(LMCP::writeModi({ownUpdate}, update.bytes + LMCP::HEADER_SIZE,
+                                      LMCP::MODI_BODY_SIZE));
     received = f.b.receive(update.bytes, update.size, 4, false, forwarded, body, sizeof(body));
-    TEST_ASSERT_TRUE(received.check == lmcp::ProcessResult::Repeated);
+    TEST_ASSERT_TRUE(received.check == LMCP::ProcessResult::Repeated);
     TEST_ASSERT_EQUAL_UINT16(2, f.bRecord.recordVersion);
     TEST_ASSERT_EQUAL_UINT8(5, f.bRecord.roles);
 
@@ -171,7 +171,7 @@ void test_identity_update_changes_roles_and_rejects_older_record() {
 
 void test_autho_retry_survives_duplicate_cache_expiry_and_eviction() {
     Fixture f;
-    lmcp::OutgoingPacket start{}, reply[2]{}, finish[2]{}, ack[2]{}, spare[2]{};
+    LMCP::OutgoingPacket start{}, reply[2]{}, finish[2]{}, ack[2]{}, spare[2]{};
     std::uint8_t body[256]{};
     TEST_ASSERT_TRUE(f.a.beginAuthentication(2, 0, start));
     TEST_ASSERT_EQUAL_UINT8(1, f.b.receive(start.bytes, start.size, 1, false,
@@ -183,27 +183,27 @@ void test_autho_retry_survives_duplicate_cache_expiry_and_eviction() {
     // The protected ACK is lost. The ordinary duplicate record expires first.
     auto retried = f.b.receive(finish[0].bytes, finish[0].size, 1004, false,
                                ack, body, sizeof(body));
-    TEST_ASSERT_TRUE(retried.check == lmcp::ProcessResult::Repeated);
+    TEST_ASSERT_TRUE(retried.check == LMCP::ProcessResult::Repeated);
     TEST_ASSERT_EQUAL_UINT8(1, retried.outgoingCount);
     // Evict every ordinary duplicate record; the session still knows this AUTHO.
     for (auto& record : f.bSeen) record.valid = false;
     retried = f.b.receive(finish[0].bytes, finish[0].size, 1005, false,
                           ack, body, sizeof(body));
-    TEST_ASSERT_TRUE(retried.check == lmcp::ProcessResult::Repeated);
+    TEST_ASSERT_TRUE(retried.check == LMCP::ProcessResult::Repeated);
     TEST_ASSERT_EQUAL_UINT8(1, retried.outgoingCount);
     TEST_ASSERT_TRUE(f.a.receive(ack[0].bytes, ack[0].size, 1006, false,
                                  spare, body, sizeof(body)).sessionEstablished);
 }
 
 struct Saved {
-    lmcp::IdentityRecord own{};
-    lmcp::KnownIdentity known[4]{};
+    LMCP::IdentityRecord own{};
+    LMCP::KnownIdentity known[4]{};
     std::size_t knownSaves = 0;
     bool ownSaved = false;
     bool fail = false;
 };
 
-bool saveOwn(void* context, const lmcp::IdentityRecord& record) {
+bool saveOwn(void* context, const LMCP::IdentityRecord& record) {
     auto& saved = *static_cast<Saved*>(context);
     if (saved.fail) return false;
     saved.own = record;
@@ -211,7 +211,7 @@ bool saveOwn(void* context, const lmcp::IdentityRecord& record) {
     return true;
 }
 
-bool saveKnown(void* context, const lmcp::KnownIdentity& identity) {
+bool saveKnown(void* context, const LMCP::KnownIdentity& identity) {
     auto& saved = *static_cast<Saved*>(context);
     if (saved.fail) return false;
     for (auto& entry : saved.known) {
@@ -231,27 +231,27 @@ bool alwaysSaveSequence(void*, std::uint32_t) { return true; }
 struct Hub {
     std::uint8_t rootPrivate[64]{}, rootPublic[32]{};
     std::uint8_t aPrivate[64]{}, bPrivate[64]{}, hPrivate[64]{};
-    lmcp::IdentityRecord aRecord{}, bRecord{}, hRecord{};
+    LMCP::IdentityRecord aRecord{}, bRecord{}, hRecord{};
     std::uint8_t aByte = 1, bByte = 61, hByte = 121;
-    lmcp::RandomSource aRandom{randomBytes, &aByte}, bRandom{randomBytes, &bByte},
+    LMCP::RandomSource aRandom{randomBytes, &aByte}, bRandom{randomBytes, &bByte},
                        hRandom{randomBytes, &hByte};
     Saved hSaved;
-    lmcp::KnownIdentity aKnown[3]{}, bKnown[3]{}, hKnown[3]{};
-    lmcp::IdentityStore aStore{aKnown, 3}, bStore{bKnown, 3},
+    LMCP::KnownIdentity aKnown[3]{}, bKnown[3]{}, hKnown[3]{};
+    LMCP::IdentityStore aStore{aKnown, 3}, bStore{bKnown, 3},
                         hStore{hKnown, 3, 0, saveKnown, &hSaved};
-    lmcp::AuthenticationAttempt aAuth{aRecord, aPrivate, rootPublic, aRandom, aStore};
-    lmcp::AuthenticationAttempt bAuth{bRecord, bPrivate, rootPublic, bRandom, bStore};
-    lmcp::AuthenticationAttempt hAuth{hRecord, hPrivate, rootPublic, hRandom, hStore};
+    LMCP::AuthenticationAttempt aAuth{aRecord, aPrivate, rootPublic, aRandom, aStore};
+    LMCP::AuthenticationAttempt bAuth{bRecord, bPrivate, rootPublic, bRandom, bStore};
+    LMCP::AuthenticationAttempt hAuth{hRecord, hPrivate, rootPublic, hRandom, hStore};
     std::uint8_t aWindow[4]{}, bWindow[4]{}, hWindow1[4]{}, hWindow2[4]{};
-    lmcp::Session aSession{aWindow, 4}, bSession{bWindow, 4};
-    lmcp::Session hSessions[2]{{hWindow1, 4}, {hWindow2, 4}};
-    lmcp::RouteEntry aRoutes[3]{}, bRoutes[3]{}, hRoutes[3]{};
-    lmcp::DuplicateRecord aSeen[16]{}, bSeen[16]{}, hSeen[16]{};
-    lmcp::Node a{1, 0x1234, 2, aRoutes, 3, aSeen, 16, 1000, 0, alwaysSaveSequence, nullptr,
+    LMCP::Session aSession{aWindow, 4}, bSession{bWindow, 4};
+    LMCP::Session hSessions[2]{{hWindow1, 4}, {hWindow2, 4}};
+    LMCP::RouteEntry aRoutes[3]{}, bRoutes[3]{}, hRoutes[3]{};
+    LMCP::DuplicateRecord aSeen[16]{}, bSeen[16]{}, hSeen[16]{};
+    LMCP::Node a{1, 0x1234, 2, aRoutes, 3, aSeen, 16, 1000, 0, alwaysSaveSequence, nullptr,
                  &aSession, 1, nullptr, nullptr, &aAuth, &aStore, rootPublic, &aRecord};
-    lmcp::Node b{2, 0x1234, 2, bRoutes, 3, bSeen, 16, 1000, 0, alwaysSaveSequence, nullptr,
+    LMCP::Node b{2, 0x1234, 2, bRoutes, 3, bSeen, 16, 1000, 0, alwaysSaveSequence, nullptr,
                  &bSession, 1, nullptr, nullptr, &bAuth, &bStore, rootPublic, &bRecord};
-    lmcp::Node h{9, 0x1234, 2, hRoutes, 3, hSeen, 16, 1000, 0, alwaysSaveSequence, &hSaved,
+    LMCP::Node h{9, 0x1234, 2, hRoutes, 3, hSeen, 16, 1000, 0, alwaysSaveSequence, &hSaved,
                  hSessions, 2, nullptr, nullptr, &hAuth, &hStore, rootPublic, &hRecord,
                  nullptr, saveOwn};
 
@@ -272,26 +272,26 @@ struct Hub {
         a.start(0, 0); b.start(0, 0); h.start(0, 0);
     }
 
-    void make(lmcp::IdentityRecord& record, std::uint16_t id, const std::uint8_t* key) {
+    void make(LMCP::IdentityRecord& record, std::uint16_t id, const std::uint8_t* key) {
         record.networkId = 0x1234;
         record.nodeId = id;
-        record.roles = lmcp::ROLE_ENDPOINT;
+        record.roles = LMCP::ROLE_ENDPOINT;
         record.recordVersion = 1;
         std::memcpy(record.publicSigningKey, key, 32);
         sign(record);
     }
 
-    void sign(lmcp::IdentityRecord& record) {
-        std::uint8_t bytes[lmcp::IDENTITY_RECORD_SIZE]{};
-        lmcp::writeIdentityRecord(record, bytes, sizeof(bytes));
+    void sign(LMCP::IdentityRecord& record) {
+        std::uint8_t bytes[LMCP::IDENTITY_RECORD_SIZE]{};
+        LMCP::writeIdentityRecord(record, bytes, sizeof(bytes));
         crypto_ed25519_sign(record.rootSignature, rootPrivate, bytes,
-                            lmcp::IDENTITY_RECORD_SIZE - lmcp::ROOT_SIGNATURE_SIZE);
+                            LMCP::IDENTITY_RECORD_SIZE - LMCP::ROOT_SIGNATURE_SIZE);
     }
 };
 
-bool authenticate(lmcp::Node& initiator, lmcp::Node& responder, std::uint16_t responderId,
+bool authenticate(LMCP::Node& initiator, LMCP::Node& responder, std::uint16_t responderId,
                   std::uint32_t now) {
-    lmcp::OutgoingPacket start{}, reply[2]{}, finish[2]{}, ack[2]{}, spare[2]{};
+    LMCP::OutgoingPacket start{}, reply[2]{}, finish[2]{}, ack[2]{}, spare[2]{};
     std::uint8_t body[256]{};
     if (!initiator.beginAuthentication(responderId, now, start)) return false;
     if (responder.receive(start.bytes, start.size, now, false, reply, body, sizeof(body)).outgoingCount != 1)
@@ -311,7 +311,7 @@ void test_hub_keeps_one_session_per_peer() {
     TEST_ASSERT_NOT_NULL(f.h.sessionWith(2));
     TEST_ASSERT_TRUE(f.h.sessionWith(1) != f.h.sessionWith(2));
 
-    lmcp::OutgoingPacket data{}, out[2]{};
+    LMCP::OutgoingPacket data{}, out[2]{};
     std::uint8_t body[256]{};
     const std::uint8_t fromA[] = {0xa1}, fromB[] = {0xb2};
     TEST_ASSERT_TRUE(f.a.sendData(9, fromA, 1, false, false, 3, data));
@@ -324,7 +324,7 @@ void test_hub_keeps_one_session_per_peer() {
     TEST_ASSERT_EQUAL_HEX8(0xb2, body[1]);
 
     // Re-authenticating with A replaces only A's session.
-    lmcp::Session* bSlot = f.h.sessionWith(2);
+    LMCP::Session* bSlot = f.h.sessionWith(2);
     TEST_ASSERT_TRUE(authenticate(f.a, f.h, 9, 5));
     TEST_ASSERT_TRUE(f.h.sessionWith(2) == bSlot);
     TEST_ASSERT_TRUE(f.h.sendData(2, fromA, 1, false, false, 6, data));
@@ -339,10 +339,10 @@ void test_full_session_slots_refuse_a_new_peer() {
     TEST_ASSERT_TRUE(authenticate(f.h, f.b, 2, 1));
     f.b.routes().acceptDynamic(1, 1, 1, 1);
     f.a.routes().acceptDynamic(2, 2, 1, 1);
-    lmcp::OutgoingPacket start{}, reply[2]{};
+    LMCP::OutgoingPacket start{}, reply[2]{};
     std::uint8_t body[256]{};
     TEST_ASSERT_FALSE(f.b.beginAuthentication(1, 2, start));
-    TEST_ASSERT_TRUE(f.b.lastSendError() == lmcp::SendError::Busy);
+    TEST_ASSERT_TRUE(f.b.lastSendError() == LMCP::SendError::Busy);
     // A has a free slot, but B cannot store a session with a new peer.
     TEST_ASSERT_TRUE(f.a.beginAuthentication(2, 2, start));
     auto refused = f.b.receive(start.bytes, start.size, 2, false, reply, body, sizeof(body));
@@ -354,9 +354,9 @@ void test_identity_updates_are_saved_for_restart() {
     Hub f;
     auto ownUpdate = f.hRecord;
     ownUpdate.recordVersion = 2;
-    ownUpdate.roles = lmcp::ROLE_RELAY | lmcp::ROLE_ENDPOINT;
+    ownUpdate.roles = LMCP::ROLE_RELAY | LMCP::ROLE_ENDPOINT;
     f.sign(ownUpdate);
-    lmcp::OutgoingPacket update{}, forwarded[2]{};
+    LMCP::OutgoingPacket update{}, forwarded[2]{};
     std::uint8_t body[4]{};
     TEST_ASSERT_TRUE(f.a.broadcastIdentityUpdate(ownUpdate, 1, update));
     f.h.receive(update.bytes, update.size, 1, false, forwarded, body, sizeof(body));
@@ -372,19 +372,19 @@ void test_identity_updates_are_saved_for_restart() {
     TEST_ASSERT_TRUE(f.b.broadcastIdentityUpdate(peerUpdate, 2, update));
     f.h.receive(update.bytes, update.size, 2, false, forwarded, body, sizeof(body));
     std::size_t restored = 0;
-    lmcp::KnownIdentity reloaded[3]{};
+    LMCP::KnownIdentity reloaded[3]{};
     for (const auto& entry : f.hSaved.known)
         if (entry.recordVersion != 0) reloaded[restored++] = entry;
-    lmcp::IdentityStore afterRestart(reloaded, 3, restored);
+    LMCP::IdentityStore afterRestart(reloaded, 3, restored);
     TEST_ASSERT_EQUAL_UINT16(3, afterRestart.find(1)->recordVersion);
     TEST_ASSERT_TRUE(afterRestart.accept(f.aRecord, f.rootPublic, 0x1234, 1) ==
-                     lmcp::IdentityResult::OlderVersion);
+                     LMCP::IdentityResult::OlderVersion);
 
     // A failed save keeps the newer roles in memory and is reported once.
     f.hSaved.fail = true;
     auto latest = f.hRecord;
     latest.recordVersion = 4;
-    latest.roles = lmcp::ROLE_ENDPOINT;
+    latest.roles = LMCP::ROLE_ENDPOINT;
     f.sign(latest);
     TEST_ASSERT_TRUE(f.a.broadcastIdentityUpdate(latest, 3, update));
     f.h.receive(update.bytes, update.size, 3, false, forwarded, body, sizeof(body));
@@ -395,10 +395,10 @@ void test_identity_updates_are_saved_for_restart() {
 
 void test_start_requires_authentication_to_share_the_identity_record() {
     Hub f;
-    lmcp::IdentityRecord copy = f.aRecord;
-    lmcp::RouteEntry routes[1]{};
-    lmcp::DuplicateRecord seen[2]{};
-    lmcp::Node separate(1, 0x1234, 2, routes, 1, seen, 2, 1000, 0, alwaysSaveSequence, nullptr,
+    LMCP::IdentityRecord copy = f.aRecord;
+    LMCP::RouteEntry routes[1]{};
+    LMCP::DuplicateRecord seen[2]{};
+    LMCP::Node separate(1, 0x1234, 2, routes, 1, seen, 2, 1000, 0, alwaysSaveSequence, nullptr,
                         &f.aSession, 1, nullptr, nullptr, &f.aAuth, &f.aStore, f.rootPublic, &copy);
     TEST_ASSERT_FALSE(separate.start(0, 0));
 }

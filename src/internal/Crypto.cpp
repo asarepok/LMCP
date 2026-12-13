@@ -24,7 +24,7 @@
 #endif
 #endif
 
-namespace lmcp {
+namespace LMCP {
 namespace crypto {
 
 #if defined(LMCP_CRYPTO_PSA)
@@ -188,4 +188,4 @@ bool ccmDecrypt(const std::uint8_t (&key)[AES_KEY_SIZE],
 #endif
 
 } // namespace crypto
-} // namespace lmcp
+} // namespace LMCP

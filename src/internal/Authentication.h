@@ -2,7 +2,7 @@
 
 #include "Messages.h"
 
-namespace lmcp {
+namespace LMCP {
 
 // One peer authentication attempt. See architecture.md §4.2 and §4.3.1.
 // The identity, signing key, root key, random source and identity store must outlive it.
@@ -68,4 +68,4 @@ private:
     void clearAttempt();
 };
 
-} // namespace lmcp
+} // namespace LMCP

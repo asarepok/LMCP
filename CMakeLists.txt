@@ -22,6 +22,8 @@ set(LMCP_CXX_SOURCES
   src/LMCP.cpp
   src/Messaging.cpp
   src/Stack.cpp
+  src/Provisioning.cpp
+  src/internal/KeystreamRandom.cpp
   src/internal/Packet.cpp
   src/internal/Messages.cpp
   src/internal/Authentication.cpp
@@ -143,6 +145,9 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/packet_test.cpp")
   add_executable(stack_integration_test tests/integration/stack_test.cpp)
   target_link_libraries(stack_integration_test PRIVATE lmcp unity)
   add_test(NAME stack_integration_test COMMAND stack_integration_test)
+  add_executable(provisioning_test tests/provisioning_test.cpp)
+  target_link_libraries(provisioning_test PRIVATE lmcp unity)
+  add_test(NAME provisioning_test COMMAND provisioning_test)
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/static_routes_test.cpp")
     add_executable(static_routes_integration_test tests/integration/static_routes_test.cpp)
     target_link_libraries(static_routes_integration_test PRIVATE lmcp unity)
