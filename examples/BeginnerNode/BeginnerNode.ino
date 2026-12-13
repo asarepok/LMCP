@@ -28,8 +28,10 @@ void setup() {
 
   // The board's LED blinks slowly until provisioned, fast if something is
   // wrong (the reason is in the Serial Monitor), and is off when running.
-  // It is the LED of the board chosen in Tools > Board; for another LED, give
-  // its pin, for example lmcp.statusLed(8).
+  // It is the LED of the board chosen in Tools > Board, so choose your exact
+  // board there (for example "Nologo ESP32C3 Super Mini"): with a different
+  // board chosen, the LED may stay on. For another LED, give its pin, for
+  // example lmcp.statusLed(8).
   lmcp.statusLed();
   SPI.begin(4, 5, 6, 7);
 
