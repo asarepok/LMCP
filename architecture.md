@@ -64,6 +64,11 @@
   - [8.3 Requests and Responses](#83-requests-and-responses)
   - [8.4 Subscriptions](#84-subscriptions)
   - [8.5 Transport](#85-transport)
+- [9. Network Monitoring](#9-network-monitoring)
+  - [9.1 Measurements](#91-measurements)
+  - [9.2 Health Reports](#92-health-reports)
+  - [9.3 Assessing the Network](#93-assessing-the-network)
+  - [9.4 Security Considerations](#94-security-considerations)
 ## 1. Introduction
 
 ### 1.1 Purpose
@@ -125,7 +130,6 @@ The control plane carries protocol-operation and management messages, including:
 - Route discovery and route replies.
 - Acknowledgements.
 - Authorized configuration and management.
-- Network monitoring and status reporting.
 
 All nodes process the control messages required for their participation in the mesh. A node may forward control-plane messages without the Relay role, except for route requests as described in [Dynamic Route Discovery](#63-dynamic-route-discovery).
 
@@ -134,6 +138,8 @@ All nodes process the control messages required for their participation in the m
 The data plane carries application payloads between nodes.
 
 A node must have the Relay role to forward application-data packets for other nodes. For confidential node-to-node data, the source encrypts the application payload for the destination. Intermediate relays forward the packet using its routing information but cannot decrypt the payload. See [Private Messages](#43-private-messages).
+
+Network health reports also travel on the data plane, as application messages to a monitoring node. See [Network Monitoring](#9-network-monitoring).
 
 ## 3. Common Packet Format
 
@@ -869,3 +875,118 @@ A subscriber that receives a `PUBLISH` for a topic it is not subscribed to, for 
 `PUBLISH` SHOULD use `DATAI` to save airtime. To detect broken routes, the publisher SHOULD send every Nth `PUBLISH` of a subscription as `DATA`. The implementation chooses N.
 
 Application messages do not request delivery acknowledgements. A `RESPONSE` confirms that a request arrived, and a renewal shows the subscriber is still listening.
+
+## 9. Network Monitoring
+
+Network monitoring lets an operator assess the whole mesh: the quality of each radio link, the routes in use, end-to-end delivery and latency, and how the network recovers from failures. Each node measures what it observes itself and reports it to a monitoring node. The monitoring node combines the reports into a view of the network.
+
+Network monitoring is optional. A node that supports it MUST follow this section.
+
+### 9.1 Measurements
+
+A node keeps the following measurements from the time it starts. Counters are unsigned 32-bit values that only increase and wrap from 2<sup>32</sup> − 1 to `0`. A monitor calculates the change between two reports modulo 2<sup>32</sup>, so a lost report loses no information: the next report covers the gap.
+
+**Neighbours.** A neighbour is a node whose packets this node receives directly. For each received packet that passes the radio's CRC check and has a valid common header with this node's Network ID, the node records the packet's RSSI and SNR, as measured by the radio, under the packet's Current Sender ID. This includes packets whose Next Hop ID is another node, which the node then discards. Monitoring therefore also measures links that no route currently uses. A node does not record its own packets.
+
+For each neighbour, the node keeps:
+
+| Measurement | Meaning |
+|---|---|
+| Packets heard | Packets recorded from this neighbour. |
+| RSSI total | Sum of the recorded RSSI values, in dBm. |
+| SNR total | Sum of the recorded SNR values, in units of 0.25 dB. |
+| Lowest SNR | The lowest SNR recorded since the node's previous report, in units of 0.25 dB. |
+| Last heard | When a packet from this neighbour was last recorded. |
+| Hop sends | Unicast packets sent to this neighbour as next hop that require a hop acknowledgement. Each packet counts once, however many attempts it takes. |
+| Hop transmissions | All transmissions of those packets, including retransmissions. |
+| Hop failures | Those packets for which no hop acknowledgement arrived after all attempts. See [Next-Hop Failure](#64-next-hop-failure). |
+
+A hop acknowledgement is a `HACK` or an [implicit hop acknowledgement](#533-implicit-hop-acknowledgement). Averages are calculated by the monitor from the totals. For example, the average SNR between two reports is the change in SNR total divided by the change in packets heard.
+
+A node keeps a fixed number of neighbours, chosen by the implementation. When the table is full, the neighbour heard least recently is replaced.
+
+**Node counters.**
+
+| Counter | Meaning |
+|---|---|
+| Packets sent | Every transmission, including retransmissions and forwarded packets. |
+| Packets received | Packets recorded as described above. |
+| Packets forwarded | Packets this node forwarded for other nodes. |
+| Security drops | Received packets discarded by the [security checks](#34-checking-received-packets). |
+| Other drops | Packets discarded for other reasons, such as a full queue or a relay with no route. |
+| Route discoveries | Route discoveries this node started. |
+| Discovery failures | Route discoveries that ended without a route. |
+| Airtime | Total transmission time, in milliseconds. |
+| Channel busy | Times the node found the channel busy before sending. See [Transmission Timing](#35-transmission-timing). |
+
+### 9.2 Health Reports
+
+A node publishes its measurements as a subscription on the reserved topic `lmcp.health`, which has the Topic value `0x1558`. A monitoring node subscribes to it using [Subscriptions](#84-subscriptions). The default interval is 10 seconds. A node MAY lengthen the interval to its own minimum.
+
+A node MUST serve `lmcp.health` only to subscribers whose verified identity record has the [Administrator](#22-roles) role. It refuses other subscribers with status Refused. Reports reveal the network's layout and activity.
+
+Each `PUBLISH` on `lmcp.health` carries one report. All fields use big-endian byte order:
+
+| Field | Data type | Size |
+|---|---|---:|
+| Version | `uint8_t` | 1 byte |
+| Uptime | `uint32_t` | 4 bytes |
+| Node counters | `uint32_t[9]` | 36 bytes |
+| Route count | `uint8_t` | 1 byte |
+| Routes | Route entry × Route count | 5 bytes each |
+| Neighbour count | `uint8_t` | 1 byte |
+| Neighbours | Neighbour entry × Neighbour count | 29 bytes each |
+
+Version is `1`. Uptime is the time since the node started, in seconds. A monitor that receives a lower Uptime than before knows that the node restarted and its counters started again from `0`. The node counters appear in the order of the table in [Measurements](#91-measurements).
+
+A route entry is the Destination ID (`uint16_t`), Next Hop ID (`uint16_t`), and Hop count (`uint8_t`) of one entry in the node's [routing table](#66-routing-table).
+
+A neighbour entry contains:
+
+| Field | Data type | Size |
+|---|---|---:|
+| Node ID | `uint16_t` | 2 bytes |
+| Packets heard | `uint32_t` | 4 bytes |
+| RSSI total | `int32_t` | 4 bytes |
+| SNR total | `int32_t` | 4 bytes |
+| Lowest SNR | `int8_t` | 1 byte |
+| Seconds since last heard | `uint16_t` | 2 bytes |
+| Hop sends | `uint32_t` | 4 bytes |
+| Hop transmissions | `uint32_t` | 4 bytes |
+| Hop failures | `uint32_t` | 4 bytes |
+
+RSSI total and SNR total wrap like the counters. Lowest SNR is `-128` when no packet was recorded since the previous report. Seconds since last heard stops at `65535`.
+
+A report MUST fit in one `PUBLISH`. With the 4-byte message header, the report can be up to 219 bytes. If all routes and neighbours do not fit, the node includes the neighbours heard most recently and the routes it used most recently, as many as fit, and sets Route count and Neighbour count to the entries included. The fixed fields use 43 bytes.
+
+### 9.3 Assessing the Network
+
+This section is informative. It describes how a monitoring node can combine reports into an assessment. Thresholds and presentation are decisions for the monitoring application.
+
+The monitoring node uses its own measurements directly and receives the others' reports through the mesh. Because reports cross the network being measured, every value has an age. A report that does not arrive is itself a finding: a node whose report is more than two intervals late is late, and a node that cannot be reached is unreachable.
+
+**Links.** A neighbour entry describes one direction of a link: node A receiving from node B. The monitor joins the entries from both nodes into one link. For each direction it can calculate:
+
+- **SNR margin:** the average SNR minus the lowest SNR at which the radio can still receive at the network's spreading factor. For the SX127x family, these limits are −7.5 dB at SF7, −10 dB at SF8, −12.5 dB at SF9, −15 dB at SF10, −17.5 dB at SF11, and −20 dB at SF12. Margin is more informative than RSSI, because LoRa can receive packets below the noise floor.
+- **Expected transmissions (ETX):** hop transmissions divided by successful hop sends (hop sends minus hop failures). A value of `1.0` means every packet was acknowledged at the first attempt.
+- **Averages:** average RSSI and SNR over recent intervals and over the whole monitoring session, with the lowest SNR showing short fades that an average hides.
+
+A link that is good in one direction and poor in the other is asymmetric. Routes need both directions, because hop acknowledgements travel back.
+
+**Paths.** Following each node's next hop toward a destination rebuilds the route in use. The two directions of a path can differ. For each path, the monitor can show the weakest link, the sum of the links' ETX, the end-to-end loss of the health subscription (from gaps in its publish sequence numbers), and the latency measured with [PING](#551-ping). Latency well above the hop count times one packet's time on air suggests retransmissions or a busy channel.
+
+**Network.** Across all reports, the monitor can show:
+
+- **Reachability:** whether every node's report is arriving.
+- **Redundancy:** nodes whose loss would split the network, and whether a link exists that could replace each one. Links heard but not used by any route show the alternatives.
+- **Stability:** route discoveries, discovery failures, and hop failures over recent minutes, and how long the network took to restore a path after a failure.
+- **Channel load:** the total airtime of all nodes as a share of elapsed time, and how often nodes found the channel busy.
+- **Network-wide averages:** average RSSI, SNR, and SNR margin across all active links, weighted by packets heard.
+
+A monitor can summarize these as one state with its reasons, for example: healthy when every node is reachable and no link on an active path is poor; degraded when a path link is poor, loss is high, or a node has no alternative link; and critical when a node is unreachable or a path is broken.
+
+### 9.4 Security Considerations
+
+Reports travel in protected `DATA` and `DATAI` packets between the reporting node and the monitoring node, so relays cannot read or change them.
+
+The neighbour measurements rely on the Current Sender ID, which relays rewrite at every hop and which is therefore not protected. A device within radio range can send packets with a false Current Sender ID and distort another node's link measurements. It cannot read or forge protected data this way. Monitoring results are therefore advisory: they describe how the network is performing, not which node sent which packet. A device within radio range could disrupt the network by jamming in any case.
