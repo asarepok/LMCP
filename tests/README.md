@@ -8,6 +8,7 @@ Run the commands in this file from the LMCP project directory.
 - `routing_test.cpp` tests route selection, discovery through three nodes, forwarding, and route failure.
 - `identity_test.cpp` tests identity records and the identity directory.
 - `security_test.cpp` tests key exchange, signatures, encryption, and counters.
+- `crypto_test.cpp` tests HKDF-SHA256 and AES-128-CCM against RFC 5869 vectors and the full Mbed TLS build. It runs twice: `crypto_test` uses the Mbed TLS 2/3 functions used by Arduino-ESP32 2.x and 3.x, and `crypto_test_psa` uses the PSA Crypto API used by Arduino-ESP32 4.x. `security_test`, `authentication_integration_test` and `node_exchange_integration_test` also have `_psa` versions.
 - `integration/authentication_test.cpp` tests the full peer-authentication exchange and session retry flow.
 - `integration/node_exchange_test.cpp` sends real LMCP packets between two `Node` instances. It checks authentication, encrypted data, acknowledgements, health checks, role updates, packet limits, sessions with several peers, and saving identity updates for restart.
 - `integration/static_routes_test.cpp` checks signed `SRC` packets, route installation, retries, failed links, role changes, saved counters, and the 255-byte limit.

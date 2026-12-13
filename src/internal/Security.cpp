@@ -2,9 +2,7 @@
 #include "ByteOrder.h"
 #include "monocypher/monocypher-ed25519.h"
 #include "monocypher/monocypher.h"
-#include "mbedtls/hkdf.h"
-#include "mbedtls/md.h"
-#include "mbedtls/ccm.h"
+#include "Crypto.h"
 
 #include <cstring>
 #include <limits>
@@ -94,13 +92,7 @@ bool encryptPacket(const std::uint8_t (&key)[SESSION_KEY_SIZE],
     protectedHeader(packet, aad);
     std::uint8_t encrypted[MAX_ENCRYPTED_BODY_SIZE]{};
     std::uint8_t tag[AUTHENTICATION_TAG_SIZE]{};
-    mbedtls_ccm_context context;
-    mbedtls_ccm_init(&context);
-    const int setKey = mbedtls_ccm_setkey(&context, MBEDTLS_CIPHER_ID_AES, key, 128);
-    const int result = setKey == 0 ? mbedtls_ccm_encrypt_and_tag(
-        &context, bodySize, nonce, sizeof(nonce), aad, sizeof(aad), body, encrypted, tag, sizeof(tag)) : -1;
-    mbedtls_ccm_free(&context);
-    if (result != 0) {
+    if (!crypto::ccmEncrypt(key, nonce, aad, sizeof(aad), body, bodySize, encrypted, tag)) {
         crypto_wipe(encrypted, sizeof(encrypted));
         return false;
     }
@@ -124,14 +116,10 @@ bool decryptInto(const std::uint8_t (&key)[SESSION_KEY_SIZE],
     std::memcpy(nonce + SESSION_VALUE_SIZE, counterBytes, ENCRYPTION_COUNTER_SIZE);
     std::uint8_t aad[10];
     protectedHeader(packet, aad);
-    mbedtls_ccm_context context;
-    mbedtls_ccm_init(&context);
-    const int setKey = mbedtls_ccm_setkey(&context, MBEDTLS_CIPHER_ID_AES, key, 128);
-    const int result = setKey == 0 ? mbedtls_ccm_auth_decrypt(
-        &context, length, nonce, sizeof(nonce), aad, sizeof(aad), packet + HEADER_SIZE,
-        plain, counterBytes + ENCRYPTION_COUNTER_SIZE, AUTHENTICATION_TAG_SIZE) : -1;
-    mbedtls_ccm_free(&context);
-    if (result != 0) return false;
+    std::uint8_t tag[AUTHENTICATION_TAG_SIZE];
+    std::memcpy(tag, counterBytes + ENCRYPTION_COUNTER_SIZE, sizeof(tag));
+    if (!crypto::ccmDecrypt(key, nonce, aad, sizeof(aad), packet + HEADER_SIZE, length, tag, plain))
+        return false;
     counter = detail::readUint32(counterBytes);
     return true;
 }
@@ -298,11 +286,10 @@ bool SessionKeys::derive(const TemporaryKeyPair& ownKey, const std::uint8_t (&pe
     detail::writeUint16(info + 2, initiatorId);
     detail::writeUint16(info + 4, responderId);
     std::uint8_t output[2 * SESSION_KEY_SIZE + SESSION_VALUE_SIZE]{};
-    const mbedtls_md_info_t* sha256 = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
-    const int result = sha256 == nullptr ? -1 : mbedtls_hkdf(
-        sha256, salt, sizeof(salt), shared, sizeof(shared), info, sizeof(info), output, sizeof(output));
+    const bool derived = crypto::hkdfSha256(salt, sizeof(salt), shared, sizeof(shared),
+                                            info, sizeof(info), output, sizeof(output));
     crypto_wipe(shared, sizeof(shared));
-    if (result == 0) {
+    if (derived) {
         std::memcpy(initiatorKey_, output, SESSION_KEY_SIZE);
         std::memcpy(responderKey_, output + SESSION_KEY_SIZE, SESSION_KEY_SIZE);
         std::memcpy(value_, output + 2 * SESSION_KEY_SIZE, SESSION_VALUE_SIZE);

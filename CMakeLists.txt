@@ -18,19 +18,48 @@ function(add_lmcp_mbedtls)
 endfunction()
 add_lmcp_mbedtls()
 
-add_library(lmcp
+set(LMCP_CXX_SOURCES
   src/LMCP.cpp
   src/internal/Packet.cpp
   src/internal/Messages.cpp
   src/internal/Authentication.cpp
+  src/internal/Crypto.cpp
   src/internal/Security.cpp
   src/internal/PacketProcessor.cpp
-  src/internal/monocypher/monocypher.c
-  src/internal/monocypher/monocypher-ed25519.c
   src/internal/Routing.cpp
 )
+set(LMCP_C_SOURCES
+  src/internal/monocypher/monocypher.c
+  src/internal/monocypher/monocypher-ed25519.c
+  src/internal/mbedtls-hkdf/lmcp_hkdf.c
+)
+
+# The computer's Mbed TLS 3.6 offers both interfaces that boards use, so the
+# library is built once per crypto backend and the crypto tests run on both.
+# lmcp uses the Mbed TLS 2/3 functions, like Arduino-ESP32 2.x and 3.x.
+# lmcp_psa uses PSA Crypto, like Arduino-ESP32 4.x. See src/internal/Crypto.h.
+add_library(lmcp ${LMCP_CXX_SOURCES} ${LMCP_C_SOURCES})
 target_include_directories(lmcp PUBLIC src)
 target_link_libraries(lmcp PUBLIC mbedcrypto)
+target_compile_definitions(lmcp PUBLIC LMCP_CRYPTO_MBEDTLS)
+
+add_library(lmcp_psa ${LMCP_CXX_SOURCES} ${LMCP_C_SOURCES})
+target_include_directories(lmcp_psa PUBLIC src)
+target_link_libraries(lmcp_psa PUBLIC mbedcrypto)
+target_compile_definitions(lmcp_psa PUBLIC LMCP_CRYPTO_PSA)
+
+# Arduino-ESP32 2.x compiles libraries as C++11 and a sketch cannot change
+# that, so the library code must not use newer language features. These
+# targets only compile; the build fails if a newer feature is used.
+foreach(backend MBEDTLS PSA)
+  add_library(lmcp_cxx11_check_${backend} OBJECT ${LMCP_CXX_SOURCES})
+  set_target_properties(lmcp_cxx11_check_${backend} PROPERTIES
+    CXX_STANDARD 11 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+  target_include_directories(lmcp_cxx11_check_${backend} PRIVATE src)
+  target_link_libraries(lmcp_cxx11_check_${backend} PRIVATE mbedcrypto)
+  target_compile_definitions(lmcp_cxx11_check_${backend} PRIVATE LMCP_CRYPTO_${backend})
+  target_compile_options(lmcp_cxx11_check_${backend} PRIVATE -pedantic-errors)
+endforeach()
 
 include(CTest)
 if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/lmcp_packet_fixture.cpp")
@@ -49,6 +78,18 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/packet_test.cpp")
   enable_language(C)
   add_library(unity STATIC "${UNITY_ROOT}/src/unity.c")
   target_include_directories(unity PUBLIC "${UNITY_ROOT}/src")
+  # Tests that encrypt, decrypt or derive keys also run against lmcp_psa.
+  function(lmcp_add_psa_test name source)
+    add_executable(${name}_psa ${source})
+    target_link_libraries(${name}_psa PRIVATE lmcp_psa unity)
+    add_test(NAME ${name}_psa COMMAND ${name}_psa)
+  endfunction()
+
+  add_executable(crypto_test tests/crypto_test.cpp)
+  target_link_libraries(crypto_test PRIVATE lmcp unity)
+  add_test(NAME crypto_test COMMAND crypto_test)
+  lmcp_add_psa_test(crypto_test tests/crypto_test.cpp)
+
   add_executable(packet_test tests/packet_test.cpp)
   target_link_libraries(packet_test PRIVATE lmcp unity)
   add_test(NAME packet_test COMMAND packet_test)
@@ -62,6 +103,7 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/packet_test.cpp")
     add_executable(security_test tests/security_test.cpp)
     target_link_libraries(security_test PRIVATE lmcp unity)
     add_test(NAME security_test COMMAND security_test)
+    lmcp_add_psa_test(security_test tests/security_test.cpp)
   endif()
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/packet_processor_test.cpp")
     add_executable(packet_processor_test tests/packet_processor_test.cpp)
@@ -77,6 +119,7 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/packet_test.cpp")
     add_executable(authentication_integration_test tests/integration/authentication_test.cpp)
     target_link_libraries(authentication_integration_test PRIVATE lmcp unity)
     add_test(NAME authentication_integration_test COMMAND authentication_integration_test)
+    lmcp_add_psa_test(authentication_integration_test tests/integration/authentication_test.cpp)
   endif()
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/node_routing_test.cpp")
     add_executable(node_routing_integration_test tests/integration/node_routing_test.cpp)
@@ -87,6 +130,7 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/packet_test.cpp")
     add_executable(node_exchange_integration_test tests/integration/node_exchange_test.cpp)
     target_link_libraries(node_exchange_integration_test PRIVATE lmcp unity)
     add_test(NAME node_exchange_integration_test COMMAND node_exchange_integration_test)
+    lmcp_add_psa_test(node_exchange_integration_test tests/integration/node_exchange_test.cpp)
   endif()
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/static_routes_test.cpp")
     add_executable(static_routes_integration_test tests/integration/static_routes_test.cpp)
