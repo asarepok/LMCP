@@ -57,8 +57,10 @@ def main():
                                 "--fixture", args.fixture], env=env, check=True)
             subprocess.run([sys.executable, str(INTEGRATION / "run_scenario.py"), "routing"],
                            env=env, check=True)
+            subprocess.run([sys.executable, str(INTEGRATION / "run_scenario.py"), "secure"],
+                           env=env, check=True)
             deadline = time.monotonic() + 10
-            while complete_packets(capture) < 23:
+            while complete_packets(capture) < 73:
                 if process.poll() is not None or time.monotonic() > deadline:
                     raise RuntimeError("Capture did not receive all packet events")
                 time.sleep(0.05)
@@ -75,8 +77,8 @@ def main():
         result = subprocess.run(command, text=True, capture_output=True, check=True)
         check_lua_errors(result)
         rows = [line.split("|", 11) for line in result.stdout.splitlines()]
-        assert len(rows) == 23, rows
-        initial, routing = rows[:8], rows[8:]
+        assert len(rows) == 73, rows
+        initial, routing, secure = rows[:8], rows[8:23], rows[23:]
         assert all(row[0] == "LMCP" and row[2] == "0x0001" for row in initial), initial
         assert [row[1] for row in initial] == ["0x06"] * 4 + ["0x01"] * 4, initial
         assert [row[3] for row in initial] == ["0x0001", "0x0001", "0x0002", "0x0002"] * 2, initial
@@ -89,8 +91,18 @@ def main():
         assert [row[1] for row in sent] == ["0x06", "0x06", "0x07", "0x0a", "0x07", "0x0a"], sent
         assert [row[9] for row in sent] == ["Node A", "Node B", "Node C", "Node B", "Node B", "Node A"], sent
         assert routing[1][10] == "Node B" and all(row[10] != "Node C" for row in routing[:2]), routing
+        secureSent = [row for row in secure if row[11].endswith("transmit")]
+        assert [row[1] for row in secureSent] == [
+            "0x06", "0x06", "0x07", "0x0a", "0x07", "0x0a",
+            "0x03", "0x03", "0x04", "0x04", "0x05", "0x05",
+            "0x09", "0x09", "0x01", "0x0a", "0x01", "0x0a", "0x09", "0x09",
+        ], secureSent
+        dataSent = [row for row in secureSent if row[1] == "0x01"]
+        assert len(dataSent) == 2 and all(row[6] and row[7] and row[8] for row in dataSent), dataSent
+        assert dataSent[0][6:9] == dataSent[1][6:9], dataSent
+        assert [row[9] for row in dataSent] == ["Node A", "Node B"], dataSent
         assert all(row[11].startswith("LMCP-SIM") for row in rows), rows
-        print("PASS: radio packets and routing events reached one live capture")
+        print("PASS: routing, authentication, and encrypted DATA reached one live capture")
 
 
 if __name__ == "__main__":

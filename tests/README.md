@@ -12,7 +12,7 @@ Run the commands in this file from the LMCP project directory.
 - `integration/node_exchange_test.cpp` sends real LMCP packets between two `Node` instances. It checks authentication, encrypted data, acknowledgements, health checks, role updates, and packet limits.
 - `integration/ns3/` contains the simulated radio network used by the integration test.
 - `integration/fixtures/` creates packet and authentication demonstration data using the LMCP library.
-- `integration/ns3/live_routing/` runs three live LMCP node instances over simulated radios.
+- `integration/ns3/live_routing/` runs three live LMCP node instances over simulated radios. Its secure mode also authenticates A and C and sends encrypted data through B.
 - `integration/wireshark/` contains the capture source, Lua plugin, and plugin test.
 - `integration/run_scenario.py` runs one named packet scenario through the simulated radios.
 - `integration/test_integration.py` runs scenarios through one live capture and checks the complete path.
@@ -83,7 +83,7 @@ python3 tests/integration/run_scenario.py authentication
 
 With the **LMCP ns-3 simulation** capture open, this displays `AUTHA`, `AUTHREP`, `AUTHO`, and the protected `ACK` travelling through the shown relay path. It is for viewing the flow, not for testing radio behaviour.
 
-The Source and Destination columns show the simulated radio event. The LMCP fields show the packet's own IDs. The `DATA` body is encrypted with fixed test keys; the plugin does not decrypt it or verify its tag. These tests use the LMCP library to create packets, but the simulated relay's forwarding is test code. Running LMCP routing and authentication over the simulated radios is still to come.
+The Source and Destination columns show the simulated radio event. The LMCP fields show the packet's own IDs. The `DATA` body is encrypted with fixed test keys; the plugin does not decrypt it or verify its tag. This demonstration uses test forwarding. For live LMCP routing, authentication, and data forwarding, run the scenarios below.
 
 ## Routing discovery in Wireshark
 
@@ -94,7 +94,18 @@ cmake --build build --target lmcp
 python3 tests/integration/run_scenario.py routing
 ```
 
-The capture shows A's `RREQ` through B to C, C's `RREP` through B to A, and the two hop acknowledgements. Each simulated node runs the LMCP receive flow when a radio packet arrives. The existing capture socket shows each transmission and reception, including packets heard by nodes that are not the addressed next hop. This scenario tests route discovery and forwarding; authentication and encrypted application data over live nodes remain later tests.
+The capture shows A's `RREQ` through B to C, C's `RREP` through B to A, and the two hop acknowledgements. Each simulated node runs the LMCP receive flow when a radio packet arrives. The existing capture socket shows each transmission and reception, including packets heard by nodes that are not the addressed next hop.
+
+## Authentication and encrypted data over simulated radios
+
+Keep the **LMCP ns-3 simulation** capture open in Wireshark and run:
+
+```sh
+cmake --build build --target lmcp
+python3 tests/integration/run_scenario.py secure
+```
+
+Three LMCP `Node` instances run at A, B, and C. A discovers a route to C, then A and C authenticate through B. A sends encrypted `DATA` to C, and C sends a protected delivery `ACK` back. The scenario prints `PASS` only if C receives the application bytes and A receives that `ACK`. B forwards the encrypted packet without decrypting it.
 
 ## Check the Wireshark tools
 
@@ -105,4 +116,4 @@ python3 tests/integration/wireshark/test_dissector.py
 python3 tests/integration/test_integration.py
 ```
 
-The first command checks the Lua plugin with sample packets. The second starts a temporary capture and runs both simulated packets through it. Both require TShark and accept `--tshark /path/to/tshark` if it is installed elsewhere. The live test uses a local socket and writes four capture files under `.deps/ns-3`.
+The first command checks the Lua plugin with sample packets. The second starts a temporary capture and runs the packet demonstrations plus live routing and secure scenarios through it. Both require TShark and accept `--tshark /path/to/tshark` if it is installed elsewhere. The live test uses a local socket and writes four capture files under `.deps/ns-3`.
