@@ -10,7 +10,10 @@ void test_topic_value_matches_specification_example() {
     // architecture.md §8.2: FNV-1a("telemetry") = 0xC0D0AF80, folded to 0x6F50.
     TEST_ASSERT_EQUAL_HEX16(0x6f50, lmcp::topicId("telemetry"));
     TEST_ASSERT_EQUAL_HEX16(0x811c ^ 0x9dc5, lmcp::topicId(""));
-    TEST_ASSERT_NOT_EQUAL(lmcp::topicId("Telemetry"), lmcp::topicId("telemetry"));
+    // Case-insensitive for ASCII letters only (§8.2).
+    TEST_ASSERT_EQUAL_HEX16(0x6f50, lmcp::topicId("Telemetry"));
+    TEST_ASSERT_EQUAL_HEX16(0x6f50, lmcp::topicId("TELEMETRY"));
+    TEST_ASSERT_NOT_EQUAL(lmcp::topicId("telemetry_1"), lmcp::topicId("telemetry-1"));
     // Two different names with the same value.
     TEST_ASSERT_EQUAL_HEX16(lmcp::topicId("gh"), lmcp::topicId("ne"));
 }

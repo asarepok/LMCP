@@ -22,7 +22,10 @@ bool knownKind(std::uint8_t kind) {
 std::uint16_t topicId(const char* name) {
     std::uint32_t hash = 0x811c9dc5u;
     for (const char* c = name; *c != '\0'; ++c) {
-        hash ^= static_cast<std::uint8_t>(*c);
+        // ASCII capitals become lowercase: names are case-insensitive (§8.2).
+        std::uint8_t byte = static_cast<std::uint8_t>(*c);
+        if (byte >= 'A' && byte <= 'Z') byte = static_cast<std::uint8_t>(byte + ('a' - 'A'));
+        hash ^= byte;
         hash *= 0x01000193u;
     }
     return static_cast<std::uint16_t>((hash >> 16) ^ (hash & 0xffffu));

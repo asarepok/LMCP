@@ -15,11 +15,14 @@ local response_statuses = { [0x00] = "OK", [0x01] = "Unknown topic", [0x02] = "B
 lmcp.prefs.topics = Pref.string("Topic names", "telemetry,battery",
     "Comma-separated topic names, shown next to their 16-bit Topic values")
 
--- The Topic value of a name: 32-bit FNV-1a, upper half XOR lower half (§8.2).
+-- The Topic value of a name: ASCII capitals lowercased, 32-bit FNV-1a, upper
+-- half XOR lower half (§8.2).
 local function topic_value(name)
     local hash = 0x811c9dc5
     for i = 1, #name do
-        hash = ((hash ~ name:byte(i)) * 0x01000193) % 0x100000000
+        local byte = name:byte(i)
+        if byte >= 65 and byte <= 90 then byte = byte + 32 end
+        hash = ((hash ~ byte) * 0x01000193) % 0x100000000
     end
     return ((hash >> 16) ~ (hash & 0xffff)) & 0xffff
 end

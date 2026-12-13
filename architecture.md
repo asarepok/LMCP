@@ -794,7 +794,7 @@ A node MUST discard a message with any other Kind value, or one too short for it
 
 A topic names what a message is about, for example a battery reading or telemetry. Applications refer to topics by name. On the air, the Topic field carries a 16-bit number calculated from the name, so the name is never sent:
 
-1. Take the topic name as UTF-8 bytes. Names are case-sensitive.
+1. Take the topic name as UTF-8 bytes and change each ASCII capital letter (`A` to `Z`) to its lowercase letter. Names are therefore case-insensitive: `Telemetry` and `telemetry` are the same topic. Other bytes are unchanged.
 2. Calculate the 32-bit FNV-1a hash of those bytes: start with `0x811C9DC5`; for each byte, XOR the byte into the hash, then multiply by `0x01000193` modulo 2<sup>32</sup>.
 3. The Topic value is the upper 16 bits XOR the lower 16 bits of the hash.
 

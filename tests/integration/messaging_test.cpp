@@ -228,8 +228,11 @@ void test_request_gets_response_and_status() {
     Messengers m(n);
     TEST_ASSERT_TRUE(m.b.offer("battery", battery, nullptr, nullptr));
     TEST_ASSERT_TRUE(m.b.offer("secret", refuse, nullptr, nullptr));
+    // Names are case-insensitive (§8.2): this is the same topic, so it is refused.
+    TEST_ASSERT_FALSE(m.b.offer("BATTERY", battery, nullptr, nullptr));
 
-    TEST_ASSERT_TRUE(m.a.request(2, "battery", nullptr, 0, 10));
+    // A different spelling of the name reaches the same topic.
+    TEST_ASSERT_TRUE(m.a.request(2, "Battery", nullptr, 0, 10));
     n.pump(11);
     const Recorded* answer = n.events[0].last(lmcp::MessageEventType::Response);
     TEST_ASSERT_NOT_NULL(answer);
