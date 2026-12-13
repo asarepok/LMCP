@@ -99,11 +99,32 @@ struct LMCP_Update {
     std::uint32_t lost;
 };
 
+// The outcome of sendConfirmed(). ok means the destination confirmed receipt.
+// noAnswer means no confirmation arrived in time; the data may still have
+// arrived and only the confirmation was lost.
+struct LMCP_Delivery {
+    std::uint16_t to;
+    bool ok;
+    bool noAnswer;
+    LMCP::SendError error;
+};
+
+// The outcome of ping(). roundTrip is in ms when ok.
+struct LMCP_Pong {
+    std::uint16_t from;
+    bool ok;
+    bool noAnswer;
+    std::uint32_t roundTrip;
+    LMCP::SendError error;
+};
+
 using LMCP_RequestHandler = std::function<void(LMCP_Request&)>;
 using LMCP_PublishHandler = std::function<void(LMCP_Publish&)>;
 using LMCP_ResponseHandler = std::function<void(const LMCP_Response&)>;
 using LMCP_UpdateHandler = std::function<void(const LMCP_Update&)>;
 using LMCP_DataHandler = std::function<void(std::uint16_t from, const std::uint8_t* data, std::size_t size)>;
+using LMCP_DeliveryHandler = std::function<void(const LMCP_Delivery&)>;
+using LMCP_PongHandler = std::function<void(const LMCP_Pong&)>;
 
 class LMCP_ESP32 {
 public:
@@ -141,6 +162,16 @@ public:
     bool send(const char* to, const void* data, std::size_t size, bool reliable = true);
     bool send(std::uint16_t to, const void* data, std::size_t size, bool reliable = true);
     void onData(LMCP_DataHandler handler);
+    // Like send(), and the destination confirms receipt. handler runs once
+    // with the outcome. One at a time: returns false while one is waiting.
+    bool sendConfirmed(const char* to, const void* data, std::size_t size,
+                       LMCP_DeliveryHandler handler, bool reliable = true);
+    bool sendConfirmed(std::uint16_t to, const void* data, std::size_t size,
+                       LMCP_DeliveryHandler handler, bool reliable = true);
+    // Checks that a node answers. handler runs once with the outcome. One at
+    // a time: returns false while a ping is waiting.
+    bool ping(const char* node, LMCP_PongHandler handler);
+    bool ping(std::uint16_t node, LMCP_PongHandler handler);
 
     // Application messaging (architecture.md §8). Topic names must stay valid,
     // for example string literals. Offer topics before or after begin().
@@ -208,6 +239,8 @@ private:
     char line_[LMCP::Provisioner::MAX_LINE];
     std::size_t lineLength_;
     LMCP_DataHandler onData_;
+    LMCP_DeliveryHandler onDelivery_;
+    LMCP_PongHandler onPong_;
     Topic topics_[LMCP_MAX_TOPICS];
     PendingRequest requests_[LMCP_MAX_REQUESTS];
     Subscription subscriptions_[LMCP_MAX_SUBSCRIPTIONS];

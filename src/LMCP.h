@@ -80,6 +80,9 @@ public:
     bool takeStorageFailure();
     // The active session with peerId, or nullptr.
     Session* sessionWith(std::uint16_t peerId);
+    // Ends sessions whose lifetime is over. Also done when packets are handled;
+    // call it regularly so an idle session ends on time. See §4.3.1.
+    void expireSessions(std::uint32_t now);
 
     // For bench tests with every node in one room: drop every packet whose
     // Current Sender ID is nodeId, as if that node were out of range. Packets
@@ -181,7 +184,6 @@ private:
                    const std::uint8_t* body, std::size_t bodySize,
                    std::uint32_t now, OutgoingPacket& output);
     bool applyStaticRoute(const Src& route, bool& installed);
-    void expireSessions(std::uint32_t now);
     // The peer's current slot, so a new session replaces it, or a free slot.
     Session* slotForAuthentication(std::uint16_t peerId);
     void applyOwnIdentity(const IdentityRecord& record);

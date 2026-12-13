@@ -68,7 +68,8 @@ StackCore::StackCore(Stack& owner, const IdentityRecord& identity,
     std::memcpy(signingKey, privateKey, sizeof(signingKey));
     std::memcpy(rootKey, root, sizeof(rootKey));
     for (std::size_t i = 0; i < LMCP_MAX_SESSIONS; ++i)
-        new (sessionStorage[i]) Session(windows[i], sizeof(windows[i]));
+        new (sessionStorage[i]) Session(windows[i], sizeof(windows[i]),
+                                        previousWindows[i], sizeof(previousWindows[i]));
     for (std::size_t i = 0; i < knownCount && i < LMCP_MAX_IDENTITIES; ++i) known[i] = knownEntries[i];
     for (std::size_t i = 0; i < LMCP_MAX_STATIC_COUNTERS; ++i)
         staticCounters[i] = savedCounters[i] = counters[i];
@@ -85,7 +86,7 @@ Session* StackCore::sessions() { return reinterpret_cast<Session*>(sessionStorag
 Stack::Stack(Platform& platform, const StackSettings& settings)
     : platform_(platform), settings_(settings), core_(nullptr), coreStorage_{},
       events_(nullptr), eventContext_(nullptr), names_{}, nameCount_(0), waiting_{},
-      links_{}, queue_{}, authenticatingPeer_(0), authenticationAttempt_(0),
+      links_{}, delivery_{}, ping_{}, activity_{}, queue_{}, authenticatingPeer_(0), authenticationAttempt_(0),
       authenticationDeadline_(0), sentAutho_(false), awaitingHop_(false), hopAttempt_(0),
       hopDeadline_(0), hopWaitFor_(0), channelRetryAt_(0) {}
 
@@ -158,6 +159,17 @@ BeginResult Stack::begin() {
         settings_.authenticationWait = settings_.hopLimit *
             (platform_.timeOnAir(AUTHREP_BODY_SIZE + HEADER_SIZE) + largest + PROCESSING_MS) +
             2 * PROCESSING_MS;
+    // The data and its ACK each cross every hop, with hop retries. See §7.1.
+    if (settings_.confirmWait == 0)
+        settings_.confirmWait = settings_.hopAttempts * 2u * settings_.hopLimit *
+            (largest + platform_.timeOnAir(19) + PROCESSING_MS);
+    if (settings_.sessionRenewal == 0) settings_.sessionRenewal = settings_.sessionLifetime / 10;
+    if (settings_.sessionRenewal >= settings_.sessionLifetime) return BeginResult::InvalidSettings;
+    // One packet with its hop retries, across every hop. See §4.3.1.
+    if (settings_.sessionGrace == 0)
+        settings_.sessionGrace = settings_.hopAttempts * settings_.hopLimit *
+            (largest + platform_.timeOnAir(19) + PROCESSING_MS);
+    if (settings_.sessionGrace >= settings_.sessionRenewal) return BeginResult::InvalidSettings;
 
     std::uint8_t position[2];
     const bool resumes = platform_.load(storage::PACKET_POSITION, position, sizeof(position), size) &&
@@ -298,7 +310,10 @@ bool Stack::saveStaticCounter(void* context, std::uint16_t administrator, std::u
 }
 
 bool Stack::messengerTransmit(void* context, const OutgoingPacket& packet) {
-    return static_cast<Stack*>(context)->enqueue(packet, 0);
+    auto& stack = *static_cast<Stack*>(context);
+    if (packet.size >= HEADER_SIZE)
+        stack.noteActivity(detail::readUint16(packet.bytes + 6), stack.platform_.now());
+    return stack.enqueue(packet, 0);
 }
 
 void Stack::messengerEvent(void* context, const MessageEvent& event) {
@@ -425,6 +440,15 @@ void Stack::runHopWait(std::uint32_t now) {
     if (own) {
         core_->messenger.dropSubscriber(header.destinationId);
         emit(StackEventType::SendFailed, header.destinationId, nullptr, 0, SendError::NoRoute);
+        // A confirmed send or ping to that peer cannot be answered now.
+        if (delivery_.active && delivery_.sent && delivery_.peer == header.destinationId) {
+            core_->node.abandonDeliveryWait();
+            finish(delivery_, StackEventType::Delivery, CheckResult::Failed, SendError::NoRoute, now);
+        }
+        if (ping_.active && ping_.sent && ping_.peer == header.destinationId) {
+            core_->node.abandonPingWait();
+            finish(ping_, StackEventType::Pong, CheckResult::Failed, SendError::NoRoute, now);
+        }
     }
 }
 
@@ -436,7 +460,7 @@ Stack::Link* Stack::link(std::uint16_t peer, bool create) {
         if (!entry.active && free == nullptr) free = &entry;
     }
     if (!create || free == nullptr) return nullptr;
-    *free = {peer, LinkState::Idle, 0, 0, true};
+    *free = {peer, LinkState::Idle, 0, 0, false, true};
     return free;
 }
 
@@ -453,6 +477,20 @@ bool Stack::wait(Operation operation, std::uint16_t peer, const char* topic,
                  std::uint32_t interval, std::uint32_t lease) {
     if (core_ == nullptr || peer == 0 || peer == 0xffff || peer == core_->record.nodeId ||
         size > MAX_APPLICATION_DATA_SIZE || (size != 0 && content == nullptr)) return false;
+    // A confirmed send or ping is tracked from here until its one outcome event.
+    Check* check = checkFor(operation);
+    if (check != nullptr) {
+        if (check->active) return false;
+        *check = {peer, 0, 0, false, true};
+    }
+    const bool accepted = queueOrPerform(operation, peer, topic, content, size, interval, lease);
+    if (!accepted && check != nullptr) check->active = false;
+    return accepted;
+}
+
+bool Stack::queueOrPerform(Operation operation, std::uint16_t peer, const char* topic,
+                           const std::uint8_t* content, std::size_t size,
+                           std::uint32_t interval, std::uint32_t lease) {
     Waiting job{};
     job.operation = operation;
     job.peer = peer;
@@ -472,8 +510,16 @@ bool Stack::wait(Operation operation, std::uint16_t peer, const char* topic,
     return false;
 }
 
+Stack::Check* Stack::checkFor(Operation operation) {
+    if (operation == Operation::SendConfirmed || operation == Operation::SendConfirmedUnreliable)
+        return &delivery_;
+    if (operation == Operation::Ping) return &ping_;
+    return nullptr;
+}
+
 bool Stack::perform(const Waiting& job) {
     const std::uint32_t now = platform_.now();
+    noteActivity(job.peer, now);
     switch (job.operation) {
     case Operation::Send:
     case Operation::SendUnreliable: {
@@ -481,6 +527,29 @@ bool Stack::perform(const Waiting& job) {
         return core_->node.sendData(job.peer, job.content, job.size,
                                     job.operation == Operation::Send, false, now, packet) &&
                enqueue(packet, 0);
+    }
+    case Operation::SendConfirmed:
+    case Operation::SendConfirmedUnreliable: {
+        OutgoingPacket packet{};
+        if (!core_->node.sendData(job.peer, job.content, job.size,
+                                  job.operation == Operation::SendConfirmed, true, now, packet))
+            return false;
+        if (!enqueue(packet, 0)) {
+            core_->node.abandonDeliveryWait();
+            return false;
+        }
+        delivery_ = {job.peer, now, now + settings_.confirmWait, true, true};
+        return true;
+    }
+    case Operation::Ping: {
+        OutgoingPacket packet{};
+        if (!core_->node.sendPing(job.peer, now, packet)) return false;
+        if (!enqueue(packet, 0)) {
+            core_->node.abandonPingWait();
+            return false;
+        }
+        ping_ = {job.peer, now, now + settings_.confirmWait, true, true};
+        return true;
     }
     case Operation::Request:
         return core_->messenger.request(job.peer, job.topic, job.content, job.size, now);
@@ -494,6 +563,94 @@ bool Stack::perform(const Waiting& job) {
 
 bool Stack::send(std::uint16_t peer, const std::uint8_t* data, std::size_t size, bool reliable) {
     return wait(reliable ? Operation::Send : Operation::SendUnreliable, peer, nullptr, data, size, 0, 0);
+}
+
+bool Stack::sendConfirmed(std::uint16_t peer, const std::uint8_t* data, std::size_t size, bool reliable) {
+    return wait(reliable ? Operation::SendConfirmed : Operation::SendConfirmedUnreliable,
+                peer, nullptr, data, size, 0, 0);
+}
+
+bool Stack::ping(std::uint16_t peer) { return wait(Operation::Ping, peer, nullptr, nullptr, 0, 0, 0); }
+
+void Stack::finish(Check& check, StackEventType type, CheckResult result, SendError error,
+                   std::uint32_t now) {
+    if (!check.active) return;
+    const std::uint16_t peer = check.peer;
+    const std::uint32_t roundTrip = check.sent ? now - check.sentAt : 0;
+    check.active = false;
+    if (events_ == nullptr) return;
+    StackEvent event{};
+    event.type = type;
+    event.peer = peer;
+    event.error = error;
+    event.result = result;
+    event.roundTrip = result == CheckResult::Ok ? roundTrip : 0;
+    events_(eventContext_, event);
+}
+
+void Stack::runChecks(std::uint32_t now) {
+    // No answer in time: delivery is unknown, and the session may be broken,
+    // so authenticate again. See §4.3.1 and §7.1.
+    if (delivery_.active && delivery_.sent && timeReached(now, delivery_.deadline)) {
+        core_->node.abandonDeliveryWait();
+        const std::uint16_t peer = delivery_.peer;
+        finish(delivery_, StackEventType::Delivery, CheckResult::NoAnswer, SendError::None, now);
+        reconnect(peer);
+    }
+    if (ping_.active && ping_.sent && timeReached(now, ping_.deadline)) {
+        core_->node.abandonPingWait();
+        const std::uint16_t peer = ping_.peer;
+        finish(ping_, StackEventType::Pong, CheckResult::NoAnswer, SendError::None, now);
+        reconnect(peer);
+    }
+}
+
+void Stack::noteActivity(std::uint16_t peer, std::uint32_t now) {
+    if (peer == 0 || peer == 0xffff) return;
+    Activity* slot = nullptr;  // a free entry, or else the least recently used one
+    for (Activity& entry : activity_) {
+        if (entry.active && entry.peer == peer) {
+            entry.last = now;
+            return;
+        }
+        const bool better = slot == nullptr || (slot->active && !entry.active) ||
+            (slot->active && entry.active && static_cast<std::int32_t>(entry.last - slot->last) < 0);
+        if (better) slot = &entry;
+    }
+    *slot = {peer, now, 0, true};
+}
+
+void Stack::reconnect(std::uint16_t peer) {
+    if (link(peer, false) != nullptr) return;  // already connecting
+    Link* entry = link(peer, true);
+    if (entry != nullptr) entry->renewing = core_->node.sessionWith(peer) != nullptr;
+}
+
+void Stack::runSessions(std::uint32_t now) {
+    Node& node = core_->node;
+    // Renew a session in use before it expires. Only the node that started it
+    // does, so the two nodes do not both authenticate. See §4.3.1.
+    for (Activity& entry : activity_) {
+        if (!entry.active) continue;
+        Session* session = node.sessionWith(entry.peer);
+        std::uint32_t expiry = 0;
+        if (session == nullptr || !session->isInitiator() || !session->expiryTime(expiry)) continue;
+        if (now - entry.last > settings_.sessionLifetime / 2) continue;  // not in use
+        if (!timeReached(now, expiry - settings_.sessionRenewal) || entry.renewedFor == expiry) continue;
+        entry.renewedFor = expiry;
+        reconnect(entry.peer);
+    }
+    // Keep subscriptions alive: reconnect when a renewal is due but there is
+    // no session or route, or when a renewal got no answer. See §8.4.
+    for (SubscriberSubscription& entry : core_->subscribed) {
+        if (!entry.active || !entry.started) continue;
+        if (entry.missedRenewal) {
+            entry.missedRenewal = false;
+            reconnect(entry.peer);
+        } else if (!entry.awaitingResponse && timeReached(now, entry.renewAt) && !ready(entry.peer)) {
+            reconnect(entry.peer);
+        }
+    }
 }
 
 bool Stack::offer(const char* topic, RequestHandler onRequest, PublishHandler onPublish, void* context) {
@@ -514,24 +671,39 @@ bool Stack::unsubscribe(std::uint16_t peer, const char* topic) {
 }
 
 void Stack::fail(std::uint16_t peer, SendError error) {
+    const std::uint32_t now = platform_.now();
     for (Waiting& job : waiting_) {
         if (!job.active || job.peer != peer) continue;
         job.active = false;
-        emit(StackEventType::SendFailed, peer, nullptr, 0, error);
+        if (Check* check = checkFor(job.operation))
+            finish(*check, job.operation == Operation::Ping ? StackEventType::Pong : StackEventType::Delivery,
+                   CheckResult::Failed, error, now);
+        else
+            emit(StackEventType::SendFailed, peer, nullptr, 0, error);
     }
     if (Link* entry = link(peer, false)) entry->active = false;
 }
 
 void Stack::connected(std::uint16_t peer) {
-    if (Link* entry = link(peer, false)) entry->active = false;
-    emit(StackEventType::Connected, peer);
+    const std::uint32_t now = platform_.now();
+    Link* entry = link(peer, false);
+    const bool renewed = entry != nullptr && entry->renewing;
+    if (entry != nullptr) entry->active = false;
+    if (!renewed) emit(StackEventType::Connected, peer);
+    // Subscriptions with this peer renew at once on the new session.
+    core_->messenger.renewNow(peer, now);
     for (Waiting& job : waiting_) {
         if (!job.active || job.peer != peer) continue;
         job.active = false;
         if (perform(job)) continue;
-        const bool data = job.operation == Operation::Send || job.operation == Operation::SendUnreliable;
-        emit(StackEventType::SendFailed, peer, nullptr, 0,
-             data ? core_->node.lastSendError() : core_->messenger.lastSendError());
+        const bool data = job.operation != Operation::Request && job.operation != Operation::Subscribe &&
+                          job.operation != Operation::Unsubscribe;
+        const SendError error = data ? core_->node.lastSendError() : core_->messenger.lastSendError();
+        if (Check* check = checkFor(job.operation))
+            finish(*check, job.operation == Operation::Ping ? StackEventType::Pong : StackEventType::Delivery,
+                   CheckResult::Failed, error, now);
+        else
+            emit(StackEventType::SendFailed, peer, nullptr, 0, error);
     }
 }
 
@@ -540,7 +712,9 @@ void Stack::runLinks(std::uint32_t now) {
     for (Link& entry : links_) {
         if (!entry.active) continue;
         const std::uint16_t peer = entry.peer;
-        if (ready(peer)) { connected(peer); continue; }
+        // A renewal whose old session expired meanwhile becomes a plain connect.
+        if (entry.renewing && node.sessionWith(peer) == nullptr) entry.renewing = false;
+        if (!entry.renewing && ready(peer)) { connected(peer); continue; }
         if (node.routes().select(peer) == nullptr) {
             // Find a route. See §6.2.
             if (entry.state == LinkState::Discovering && !timeReached(now, entry.deadline)) continue;
@@ -599,6 +773,8 @@ void Stack::receive(const std::uint8_t* packet, std::size_t size) {
     Node& node = core_->node;
     OutgoingPacket outputs[2]{};
     std::uint8_t plaintext[MAX_ENCRYPTED_BODY_SIZE];
+    const std::uint16_t sender = detail::readUint16(packet + 4);
+    const bool hadSession = node.sessionWith(sender) != nullptr;
     const ReceiveOutcome outcome = node.receive(packet, size, now, queuedForward(packet, size),
                                                 outputs, plaintext, sizeof(plaintext));
     if (outcome.check == ProcessResult::Ignored) return;
@@ -614,13 +790,24 @@ void Stack::receive(const std::uint8_t* packet, std::size_t size) {
         if (typeOf(out) == MessageType::AUTHO && source == authenticatingPeer_) sentAutho_ = true;
     }
     if (outcome.sessionEstablished) {
-        if (Session* session = node.sessionWith(source))
+        if (Session* session = node.sessionWith(source)) {
             session->setExpiry(now + settings_.sessionLifetime);
+            session->keepPreviousUntil(now + settings_.sessionGrace);
+        }
         if (source == authenticatingPeer_) authenticatingPeer_ = 0;
         if (link(source, false) != nullptr) connected(source);
-        else emit(StackEventType::Connected, source);
+        else if (!hadSession) emit(StackEventType::Connected, source);  // not for a renewal
+    }
+    if (outcome.deliveryAcknowledged && delivery_.active && delivery_.sent && source == delivery_.peer) {
+        noteActivity(source, now);
+        finish(delivery_, StackEventType::Delivery, CheckResult::Ok, SendError::None, now);
+    }
+    if (outcome.pongReceived && ping_.active && ping_.sent && source == ping_.peer) {
+        noteActivity(source, now);
+        finish(ping_, StackEventType::Pong, CheckResult::Ok, SendError::None, now);
     }
     if (outcome.deliverData) {
+        noteActivity(outcome.dataSource, now);
         if (outcome.messaging)
             core_->messenger.receive(outcome.dataSource, plaintext + 1, outcome.dataSize, now);
         else
@@ -632,7 +819,10 @@ void Stack::receive(const std::uint8_t* packet, std::size_t size) {
 void Stack::poll() {
     if (core_ == nullptr) return;
     const std::uint32_t now = platform_.now();
+    core_->node.expireSessions(now);
     runHopWait(now);
+    runChecks(now);
+    runSessions(now);
     runLinks(now);
     core_->messenger.poll(now);
     runQueue(now);

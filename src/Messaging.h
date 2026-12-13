@@ -106,6 +106,8 @@ struct SubscriberSubscription {
     std::uint8_t pendingToken;
     std::uint8_t lastSequence;
     bool awaitingResponse;
+    // A renewal got no answer: the session may be broken. See §4.3.1.
+    bool missedRenewal;
     bool started;
     bool hasSequence;
     bool active;
@@ -187,6 +189,9 @@ public:
     void poll(std::uint32_t now);
     // Call when the subscriber cannot be reached after DATA attempts fail. See §8.4.
     void dropSubscriber(std::uint16_t peer);
+    // Renews this node's subscriptions with peer at the next poll, for example
+    // after a new session replaced a broken one.
+    void renewNow(std::uint16_t peer, std::uint32_t now);
 
     // Why the last send failed.
     SendError lastSendError() const;

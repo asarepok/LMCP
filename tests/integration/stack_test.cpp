@@ -66,12 +66,14 @@ struct Recorded {
     LMCP::MessageEventType messageType;
     LMCP::ResponseStatus status;
     std::vector<std::uint8_t> data;
+    LMCP::CheckResult result;
+    std::uint32_t roundTrip;
 };
 
 void record(void* context, const LMCP::StackEvent& event) {
     auto& list = *static_cast<std::vector<Recorded>*>(context);
     Recorded entry{event.type, event.peer, event.error, LMCP::MessageEventType::Response,
-                   LMCP::ResponseStatus::Ok, {}};
+                   LMCP::ResponseStatus::Ok, {}, event.result, event.roundTrip};
     if (event.data != nullptr) entry.data.assign(event.data, event.data + event.size);
     if (event.message != nullptr) {
         entry.messageType = event.message->type;
@@ -170,6 +172,11 @@ struct Mesh {
     LMCP::Stack drone{air.platforms[0], fastSettings()};
     LMCP::Stack relay{air.platforms[1], fastSettings()};
     LMCP::Stack ground{air.platforms[2], fastSettings()};
+
+    Mesh() = default;
+    explicit Mesh(const LMCP::StackSettings& settings)
+        : drone{air.platforms[0], settings}, relay{air.platforms[1], settings},
+          ground{air.platforms[2], settings} {}
     LMCP::Stack* stacks[3] = {&drone, &relay, &ground};
     std::vector<Recorded> events[3];
 
@@ -212,6 +219,24 @@ struct Mesh {
         for (auto it = events[node].rbegin(); it != events[node].rend(); ++it)
             if (it->type == type) return &*it;
         return nullptr;
+    }
+    std::size_t updates(unsigned node) const {
+        std::size_t n = 0;
+        for (const Recorded& event : events[node])
+            n += event.type == LMCP::StackEventType::Message && event.messageType == LMCP::MessageEventType::Update;
+        return n;
+    }
+    // Runs in 1 s steps and returns the longest time without a new update on node.
+    std::uint32_t longestGap(unsigned node, std::uint32_t milliseconds) {
+        std::uint32_t gap = 0, quiet = 0;
+        std::size_t seen = updates(node);
+        for (std::uint32_t t = 0; t < milliseconds; t += 1000) {
+            run(1000);
+            quiet = updates(node) > seen ? 0 : quiet + 1000;
+            seen = updates(node);
+            if (quiet > gap) gap = quiet;
+        }
+        return gap;
     }
     const Recorded* lastMessage(unsigned node, LMCP::MessageEventType type) const {
         for (auto it = events[node].rbegin(); it != events[node].rend(); ++it)
@@ -520,6 +545,137 @@ void test_broadcast_identity_reaches_the_node_through_a_relay() {
     TEST_ASSERT_FALSE(mesh.ground.broadcastIdentity(update.data(), update.size() - 1));
 }
 
+void test_confirmed_send_reports_delivery() {
+    Mesh mesh;
+    mesh.begin();
+    const std::uint8_t reading[] = {5};
+    TEST_ASSERT_TRUE(mesh.drone.sendConfirmed(3, reading, sizeof(reading)));
+    TEST_ASSERT_FALSE(mesh.drone.sendConfirmed(3, reading, sizeof(reading)));  // one at a time
+    mesh.run(20000);
+    const Recorded* delivery = mesh.last(0, LMCP::StackEventType::Delivery);
+    TEST_ASSERT_NOT_NULL(delivery);
+    TEST_ASSERT_EQUAL_UINT16(3, delivery->peer);
+    TEST_ASSERT_TRUE(delivery->result == LMCP::CheckResult::Ok);
+    TEST_ASSERT_EQUAL_UINT(1, mesh.count(2, LMCP::StackEventType::Data));
+
+    // The relay still confirms its hop, but the ground station is gone: unknown.
+    mesh.air.switchedOff[2] = true;
+    TEST_ASSERT_TRUE(mesh.drone.sendConfirmed(3, reading, sizeof(reading)));
+    mesh.run(30000);
+    TEST_ASSERT_EQUAL_UINT(2, mesh.count(0, LMCP::StackEventType::Delivery));
+    TEST_ASSERT_TRUE(mesh.last(0, LMCP::StackEventType::Delivery)->result == LMCP::CheckResult::NoAnswer);
+}
+
+void test_confirmed_send_and_ping_to_unreachable_peer_fail() {
+    Mesh mesh;
+    mesh.air.switchedOff[2] = true;
+    mesh.begin();
+    const std::uint8_t reading[] = {5};
+    TEST_ASSERT_TRUE(mesh.drone.sendConfirmed(3, reading, sizeof(reading)));
+    mesh.run(60000);
+    const Recorded* delivery = mesh.last(0, LMCP::StackEventType::Delivery);
+    TEST_ASSERT_NOT_NULL(delivery);
+    TEST_ASSERT_TRUE(delivery->result == LMCP::CheckResult::Failed);
+    TEST_ASSERT_TRUE(delivery->error == LMCP::SendError::NoRoute);
+    TEST_ASSERT_EQUAL_UINT(0, mesh.count(0, LMCP::StackEventType::SendFailed));  // one outcome only
+
+    TEST_ASSERT_TRUE(mesh.drone.ping(3));
+    mesh.run(60000);
+    const Recorded* pong = mesh.last(0, LMCP::StackEventType::Pong);
+    TEST_ASSERT_NOT_NULL(pong);
+    TEST_ASSERT_TRUE(pong->result == LMCP::CheckResult::Failed);
+}
+
+void test_ping_reports_round_trip() {
+    Mesh mesh;
+    mesh.begin();
+    TEST_ASSERT_TRUE(mesh.drone.ping(3));
+    TEST_ASSERT_FALSE(mesh.drone.ping(3));  // one at a time
+    mesh.run(20000);
+    const Recorded* pong = mesh.last(0, LMCP::StackEventType::Pong);
+    TEST_ASSERT_NOT_NULL(pong);
+    TEST_ASSERT_TRUE(pong->result == LMCP::CheckResult::Ok);
+    // PING and PONG each cross two hops of at least 31 ms on this test radio.
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT32(4 * 31, pong->roundTrip);
+    TEST_ASSERT_LESS_THAN_UINT32(5000, pong->roundTrip);
+
+    mesh.air.switchedOff[2] = true;
+    TEST_ASSERT_TRUE(mesh.drone.ping(3));
+    mesh.run(30000);
+    TEST_ASSERT_EQUAL_UINT(2, mesh.count(0, LMCP::StackEventType::Pong));
+    TEST_ASSERT_TRUE(mesh.last(0, LMCP::StackEventType::Pong)->result == LMCP::CheckResult::NoAnswer);
+}
+
+LMCP::StackSettings shortSessions() {
+    LMCP::StackSettings settings = fastSettings();
+    settings.sessionLifetime = 30000;
+    settings.sessionRenewal = 10000;
+    return settings;
+}
+
+void test_sessions_in_use_are_renewed_before_they_expire() {
+    Mesh mesh(shortSessions());
+    mesh.begin();
+    std::uint8_t altitude = 0;
+    TEST_ASSERT_TRUE(mesh.drone.offer("telemetry", nullptr, publishAltitude, &altitude));
+    TEST_ASSERT_TRUE(mesh.ground.subscribe(1, "telemetry", 2000, 20000));
+    mesh.run(15000);
+    TEST_ASSERT_NOT_NULL(mesh.lastMessage(2, LMCP::MessageEventType::SubscriptionStarted));
+    // Four session lifetimes: the ground station renews each session before it
+    // expires, so updates never stop and nobody reports a new connection.
+    const std::uint32_t gap = mesh.longestGap(2, 120000);
+    TEST_ASSERT_LESS_OR_EQUAL_UINT32(4000, gap);
+    TEST_ASSERT_NULL(mesh.lastMessage(2, LMCP::MessageEventType::SubscriptionEnded));
+    TEST_ASSERT_EQUAL_UINT(1, mesh.count(2, LMCP::StackEventType::Connected));
+    TEST_ASSERT_EQUAL_UINT(0, mesh.count(2, LMCP::StackEventType::SendFailed));
+    std::uint32_t expiry = 0;
+    TEST_ASSERT_TRUE(mesh.ground.node()->sessionWith(1)->expiryTime(expiry));
+    TEST_ASSERT_TRUE(static_cast<std::int32_t>(expiry - mesh.air.clock) > 10000);
+}
+
+void test_idle_sessions_are_left_to_expire() {
+    Mesh mesh(shortSessions());
+    mesh.begin();
+    const std::uint8_t reading[] = {1};
+    TEST_ASSERT_TRUE(mesh.ground.send(1, reading, sizeof(reading)));
+    mesh.run(10000);
+    TEST_ASSERT_TRUE(mesh.ground.isConnected(1));
+    const unsigned before = mesh.air.transmissions;
+    mesh.run(60000);
+    TEST_ASSERT_FALSE(mesh.ground.isConnected(1));
+    TEST_ASSERT_EQUAL_UINT(before, mesh.air.transmissions);  // no renewal traffic
+}
+
+void test_subscription_survives_a_lost_session() {
+    Mesh mesh;
+    mesh.begin();
+    std::uint8_t altitude = 0;
+    TEST_ASSERT_TRUE(mesh.drone.offer("telemetry", nullptr, publishAltitude, &altitude));
+    // Renewals start at half the lease, and an unanswered one is noticed after
+    // the 10 s response wait, so the lease must be longer than 20 s.
+    TEST_ASSERT_TRUE(mesh.ground.subscribe(1, "telemetry", 2000, 60000));
+    mesh.run(15000);
+    TEST_ASSERT_NOT_NULL(mesh.lastMessage(2, LMCP::MessageEventType::SubscriptionStarted));
+
+    // The drone loses its session, as after a restart. The ground station's
+    // next renewal gets no answer, so it authenticates again and renews.
+    mesh.drone.node()->sessionWith(3)->clear();
+    mesh.run(60000);
+    std::size_t before = mesh.updates(2);
+    mesh.run(10000);
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT(before + 3, mesh.updates(2));
+    TEST_ASSERT_NULL(mesh.lastMessage(2, LMCP::MessageEventType::SubscriptionEnded));
+
+    // Now the ground station itself loses the session: its renewal cannot be
+    // sent, so it connects again when the renewal is due.
+    mesh.ground.node()->sessionWith(1)->clear();
+    mesh.run(60000);
+    before = mesh.updates(2);
+    mesh.run(10000);
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT(before + 3, mesh.updates(2));
+    TEST_ASSERT_NULL(mesh.lastMessage(2, LMCP::MessageEventType::SubscriptionEnded));
+}
+
 void test_rejects_bad_destinations() {
     Mesh mesh;
     mesh.begin();
@@ -554,5 +710,11 @@ int main() {
     RUN_TEST(test_failed_sequence_save_sends_no_route_request);
     RUN_TEST(test_rejects_bad_destinations);
     RUN_TEST(test_broadcast_identity_reaches_the_node_through_a_relay);
+    RUN_TEST(test_confirmed_send_reports_delivery);
+    RUN_TEST(test_confirmed_send_and_ping_to_unreachable_peer_fail);
+    RUN_TEST(test_ping_reports_round_trip);
+    RUN_TEST(test_sessions_in_use_are_renewed_before_they_expire);
+    RUN_TEST(test_idle_sessions_are_left_to_expire);
+    RUN_TEST(test_subscription_survives_a_lost_session);
     return UNITY_END();
 }

@@ -383,6 +383,7 @@ void Messenger::handleResponse(std::uint16_t from, const AppMessage& message, st
     SubscriberSubscription* entry = findSubscribed(from, message.topic);
     if (entry == nullptr || !entry->awaitingResponse || entry->pendingToken != message.token) return;
     entry->awaitingResponse = false;
+    entry->missedRenewal = false;
     SubscribeTerms granted{};
     if (status != ResponseStatus::Ok ||
         !readSubscribeTerms(message.content + 1, message.size - 1, granted) ||
@@ -467,6 +468,7 @@ void Messenger::poll(std::uint32_t now) {
         const std::uint16_t peer = entry.peer, topic = entry.topic;
         if (entry.awaitingResponse && reached(now, entry.responseDeadline)) {
             entry.awaitingResponse = false;
+            entry.missedRenewal = entry.started;
             if (!entry.started) {
                 entry = SubscriberSubscription{};
                 report(MessageEventType::SubscriptionTimedOut, peer, topic);
@@ -512,6 +514,15 @@ void Messenger::poll(std::uint32_t now) {
             ++entry.sequence;
             ++entry.published;
         }
+    }
+}
+
+void Messenger::renewNow(std::uint16_t peer, std::uint32_t now) {
+    for (std::size_t i = 0; i < subscribedCapacity_; ++i) {
+        SubscriberSubscription& entry = subscribed_[i];
+        if (!entry.active || entry.peer != peer || !entry.started) continue;
+        entry.renewAt = now;
+        entry.missedRenewal = false;
     }
 }
 

@@ -261,6 +261,131 @@ void test_temporary_key_exchange() {
     TEST_ASSERT_EACH_EQUAL_HEX8(0, bobSecret, sizeof(bobSecret));
 }
 
+// Derive matching keys for both sides; each seed gives a different session.
+static void deriveSessionPair(std::uint8_t seed, LMCP::SessionKeys& initiator, LMCP::SessionKeys& responder) {
+    std::uint8_t aliceBytes[32], bobBytes[32], initiatorChallenge[16], responderChallenge[16];
+    for (std::size_t i = 0; i < 32; ++i) {
+        aliceBytes[i] = static_cast<std::uint8_t>(seed + i);
+        bobBytes[i] = static_cast<std::uint8_t>(seed * 3 + i);
+    }
+    for (std::size_t i = 0; i < 16; ++i) {
+        initiatorChallenge[i] = static_cast<std::uint8_t>(seed ^ i);
+        responderChallenge[i] = static_cast<std::uint8_t>(seed + 2 * i);
+    }
+    LMCP::RandomSource aliceSource(fixedKeyBytes, aliceBytes), bobSource(fixedKeyBytes, bobBytes);
+    LMCP::TemporaryKeyPair alice, bob;
+    TEST_ASSERT_TRUE(alice.generate(aliceSource));
+    TEST_ASSERT_TRUE(bob.generate(bobSource));
+    TEST_ASSERT_TRUE(initiator.derive(alice, bob.publicKey(), initiatorChallenge,
+                                      responderChallenge, 0x1234, 0x5678, 0x9abc));
+    TEST_ASSERT_TRUE(responder.derive(bob, alice.publicKey(), initiatorChallenge,
+                                      responderChallenge, 0x1234, 0x5678, 0x9abc));
+}
+
+static LMCP::ProtectedPacketResult openWith(LMCP::Session& session, const std::uint8_t* packet,
+                                            std::size_t size, std::uint32_t& counter) {
+    std::uint8_t body[8];
+    std::size_t bodySize = 0;
+    return session.decrypt(packet, size, body, sizeof(body), bodySize, counter);
+}
+
+void test_replaced_session_receives_only_during_grace() {
+    std::uint8_t aliceWindow[4]{}, alicePrevious[4]{}, bobWindow[4]{}, bobPrevious[4]{};
+    LMCP::Session alice(aliceWindow, sizeof(aliceWindow), alicePrevious, sizeof(alicePrevious));
+    LMCP::Session bob(bobWindow, sizeof(bobWindow), bobPrevious, sizeof(bobPrevious));
+    LMCP::SessionKeys aliceKeys, bobKeys;
+    deriveSessionPair(1, aliceKeys, bobKeys);
+    TEST_ASSERT_TRUE(alice.activate(aliceKeys, true));
+    TEST_ASSERT_TRUE(bob.activate(bobKeys, false));
+    TEST_ASSERT_FALSE(bob.keepPreviousUntil(1000));  // nothing was replaced
+
+    // Two packets under the first session; one arrives before the renewal.
+    const std::uint8_t payload[] = {0x42};
+    std::uint8_t first[64], second[64], third[64], packet[64];
+    std::size_t firstSize, secondSize, thirdSize, packetSize;
+    std::uint32_t counter = 0;
+    std::memset(first, 0, sizeof(first));
+    std::memset(second, 0, sizeof(second));
+    std::memset(third, 0, sizeof(third));
+    TEST_ASSERT_TRUE(alice.encrypt(payload, sizeof(payload), first, sizeof(first), firstSize));
+    TEST_ASSERT_TRUE(alice.encrypt(payload, sizeof(payload), second, sizeof(second), secondSize));
+    TEST_ASSERT_TRUE(alice.encrypt(payload, sizeof(payload), third, sizeof(third), thirdSize));
+    TEST_ASSERT_TRUE(openWith(bob, first, firstSize, counter) == LMCP::ProtectedPacketResult::Accepted);
+
+    deriveSessionPair(2, aliceKeys, bobKeys);
+    TEST_ASSERT_TRUE(alice.activate(aliceKeys, true));
+    TEST_ASSERT_TRUE(bob.activate(bobKeys, false));
+    TEST_ASSERT_TRUE(bob.hasPrevious());
+    // Without a grace deadline the old keys are not used.
+    TEST_ASSERT_TRUE(openWith(bob, second, secondSize, counter) == LMCP::ProtectedPacketResult::Invalid);
+    TEST_ASSERT_TRUE(bob.keepPreviousUntil(1000));
+
+    // The late packet is accepted once, with the old session's replay window.
+    TEST_ASSERT_TRUE(openWith(bob, second, secondSize, counter) == LMCP::ProtectedPacketResult::Accepted);
+    TEST_ASSERT_EQUAL_UINT32(1, counter);
+    TEST_ASSERT_TRUE(openWith(bob, second, secondSize, counter) == LMCP::ProtectedPacketResult::Repeated);
+    TEST_ASSERT_TRUE(openWith(bob, first, firstSize, counter) == LMCP::ProtectedPacketResult::Repeated);
+
+    // New packets use only the new keys: alice's new packet opens with bob's new keys.
+    TEST_ASSERT_TRUE(bob.encrypt(payload, sizeof(payload), packet, sizeof(packet), packetSize));
+    TEST_ASSERT_TRUE(openWith(alice, packet, packetSize, counter) == LMCP::ProtectedPacketResult::Accepted);
+    TEST_ASSERT_EQUAL_UINT32(0, counter);
+
+    // After the grace period the old keys are deleted.
+    TEST_ASSERT_FALSE(bob.expireIfDue(999));
+    TEST_ASSERT_TRUE(bob.hasPrevious());
+    TEST_ASSERT_FALSE(bob.expireIfDue(1000));
+    TEST_ASSERT_FALSE(bob.hasPrevious());
+    TEST_ASSERT_TRUE(bob.isActive());
+    TEST_ASSERT_TRUE(openWith(bob, third, thirdSize, counter) == LMCP::ProtectedPacketResult::Invalid);
+}
+
+void test_replaced_session_is_deleted_with_the_session() {
+    std::uint8_t window[4]{}, previous[4]{}, peerWindow[4]{};
+    LMCP::Session bob(window, sizeof(window), previous, sizeof(previous));
+    LMCP::Session alice(peerWindow, sizeof(peerWindow));
+    LMCP::SessionKeys aliceKeys, bobKeys;
+    deriveSessionPair(1, aliceKeys, bobKeys);
+    TEST_ASSERT_TRUE(alice.activate(aliceKeys, true));
+    TEST_ASSERT_TRUE(bob.activate(bobKeys, false));
+    const std::uint8_t payload[] = {0x42};
+    std::uint8_t late[64]{};
+    std::size_t lateSize;
+    std::uint32_t counter = 0;
+    TEST_ASSERT_TRUE(alice.encrypt(payload, sizeof(payload), late, sizeof(late), lateSize));
+
+    // A further replacement deletes the first session's keys at once.
+    deriveSessionPair(2, aliceKeys, bobKeys);
+    TEST_ASSERT_TRUE(bob.activate(bobKeys, false));
+    TEST_ASSERT_TRUE(bob.keepPreviousUntil(1000));
+    deriveSessionPair(3, aliceKeys, bobKeys);
+    TEST_ASSERT_TRUE(bob.activate(bobKeys, false));
+    TEST_ASSERT_TRUE(bob.keepPreviousUntil(1000));
+    TEST_ASSERT_TRUE(openWith(bob, late, lateSize, counter) == LMCP::ProtectedPacketResult::Invalid);
+
+    // Ending the session for another reason deletes the replaced keys too.
+    TEST_ASSERT_TRUE(bob.hasPrevious());
+    TEST_ASSERT_TRUE(bob.setExpiry(500));
+    TEST_ASSERT_TRUE(bob.expireIfDue(500));
+    TEST_ASSERT_FALSE(bob.hasPrevious());
+    deriveSessionPair(4, aliceKeys, bobKeys);
+    TEST_ASSERT_TRUE(bob.activate(bobKeys, false));
+    TEST_ASSERT_FALSE(bob.hasPrevious());
+    deriveSessionPair(5, aliceKeys, bobKeys);
+    TEST_ASSERT_TRUE(bob.activate(bobKeys, false));
+    TEST_ASSERT_TRUE(bob.hasPrevious());
+    bob.clear();
+    TEST_ASSERT_FALSE(bob.hasPrevious());
+
+    // Without storage for a previous window, a replaced session is not kept.
+    LMCP::Session plain(peerWindow, sizeof(peerWindow));
+    deriveSessionPair(6, aliceKeys, bobKeys);
+    TEST_ASSERT_TRUE(plain.activate(bobKeys, false));
+    deriveSessionPair(7, aliceKeys, bobKeys);
+    TEST_ASSERT_TRUE(plain.activate(bobKeys, false));
+    TEST_ASSERT_FALSE(plain.hasPrevious());
+}
+
 void test_mbedtls_hkdf_available() {
     // RFC 5869 test case 1 checks the linked library with known SHA-256 inputs.
     const std::uint8_t key[22] = {
@@ -312,6 +437,8 @@ int main() {
     RUN_TEST(test_authentication_response_signatures);
     RUN_TEST(test_secure_random_interface);
     RUN_TEST(test_temporary_key_exchange);
+    RUN_TEST(test_replaced_session_receives_only_during_grace);
+    RUN_TEST(test_replaced_session_is_deleted_with_the_session);
     RUN_TEST(test_mbedtls_hkdf_available);
     RUN_TEST(test_mbedtls_ccm_available);
     return UNITY_END();

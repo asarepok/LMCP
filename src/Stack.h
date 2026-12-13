@@ -100,6 +100,15 @@ struct StackSettings {
     std::uint32_t authenticationWait;
     std::uint8_t authenticationAttempts;
     std::uint32_t sessionLifetime;
+    // A session still in use is renewed this long before it expires, by the
+    // node that started it. Zero uses a tenth of the lifetime. See §4.3.1.
+    std::uint32_t sessionRenewal;
+    // After a renewal, packets the peer sent under the replaced session are
+    // still accepted for this long. Zero uses one packet's longest delivery
+    // time across the mesh. Must be shorter than sessionRenewal. See §4.3.1.
+    std::uint32_t sessionGrace;
+    // Wait for a delivery ACK or a PONG before reporting no answer.
+    std::uint32_t confirmWait;
     // How long duplicate records are kept; also the Packet ID reuse wait. A
     // node with a saved Packet ID position does not wait after a restart. See §3.1.
     std::uint32_t duplicateRetention;
@@ -116,8 +125,14 @@ enum class StackEventType : std::uint8_t {
     Data,         // peer, data, size: application data without a messaging header
     Connected,    // peer: a route and a session are ready
     SendFailed,   // peer, error: queued work for peer was dropped
-    Message       // message: a request, subscription or update event (§8)
+    Message,      // message: a request, subscription or update event (§8)
+    Delivery,     // peer, result (and error): the outcome of sendConfirmed()
+    Pong          // peer, result, roundTrip (and error): the outcome of ping()
 };
+
+// The outcome of sendConfirmed() or ping(). NoAnswer does not prove the data
+// was lost: the answer itself may have been lost. See §7.1.
+enum class CheckResult : std::uint8_t { Ok, NoAnswer, Failed };
 
 struct StackEvent {
     StackEventType type;
@@ -126,6 +141,8 @@ struct StackEvent {
     std::size_t size;
     SendError error;
     const MessageEvent* message;
+    CheckResult result;
+    std::uint32_t roundTrip;  // ms, for Pong
 };
 
 using StackEvents = void (*)(void* context, const StackEvent& event);
@@ -145,6 +162,7 @@ struct StackCore {
     StaticCounterRecord staticCounters[LMCP_MAX_STATIC_COUNTERS];
     StaticCounterRecord savedCounters[LMCP_MAX_STATIC_COUNTERS];
     std::uint8_t windows[LMCP_MAX_SESSIONS][8];
+    std::uint8_t previousWindows[LMCP_MAX_SESSIONS][8];
     alignas(Session) unsigned char sessionStorage[LMCP_MAX_SESSIONS][sizeof(Session)];
     OfferedTopic topics[LMCP_MAX_TOPICS];
     OutstandingRequest requests[LMCP_MAX_REQUESTS];
@@ -197,6 +215,14 @@ public:
     // Sends application data. Finds a route and authenticates first when
     // needed. reliable uses DATA with hop acknowledgements; otherwise DATAI.
     bool send(std::uint16_t peer, const std::uint8_t* data, std::size_t size, bool reliable = true);
+    // Like send(), and the destination confirms receipt with a delivery ACK
+    // (§7.1). Reports exactly one Delivery event. One at a time: returns false
+    // while another confirmed send is waiting.
+    bool sendConfirmed(std::uint16_t peer, const std::uint8_t* data, std::size_t size,
+                       bool reliable = true);
+    // Checks that peer answers (PING and PONG, §5.5). Reports exactly one Pong
+    // event. One at a time: returns false while another ping is waiting.
+    bool ping(std::uint16_t peer);
 
     // Application messaging (§8). Topic names must stay valid while in use.
     bool offer(const char* topic, RequestHandler onRequest, PublishHandler onPublish,
@@ -225,7 +251,9 @@ public:
 
 private:
     friend struct detail::StackCore;
-    enum class Operation : std::uint8_t { Send, SendUnreliable, Request, Subscribe, Unsubscribe };
+    enum class Operation : std::uint8_t {
+        Send, SendUnreliable, SendConfirmed, SendConfirmedUnreliable, Ping, Request, Subscribe, Unsubscribe
+    };
     struct Waiting {
         Operation operation;
         std::uint16_t peer;
@@ -242,6 +270,23 @@ private:
         LinkState state;
         std::uint8_t attempts;
         std::uint32_t deadline;
+        // Replacing a session that still works: it stays in use meanwhile.
+        bool renewing;
+        bool active;
+    };
+    // A confirmed send or a ping waiting for its answer.
+    struct Check {
+        std::uint16_t peer;
+        std::uint32_t sentAt;
+        std::uint32_t deadline;
+        bool sent;
+        bool active;
+    };
+    // When this node last exchanged data with a peer, to renew sessions in use.
+    struct Activity {
+        std::uint16_t peer;
+        std::uint32_t last;
+        std::uint32_t renewedFor;  // expiry time of the session already renewed
         bool active;
     };
     struct Queued {
@@ -264,6 +309,9 @@ private:
     std::size_t nameCount_;
     Waiting waiting_[LMCP_MAX_WAITING];
     Link links_[LMCP_MAX_SESSIONS];
+    Check delivery_;
+    Check ping_;
+    Activity activity_[LMCP_MAX_SESSIONS];
     Queued queue_[LMCP_MAX_QUEUED];
     // The authentication in progress, at most one at a time.
     std::uint16_t authenticatingPeer_;
@@ -296,11 +344,23 @@ private:
     bool wait(Operation operation, std::uint16_t peer, const char* topic,
               const std::uint8_t* content, std::size_t size,
               std::uint32_t interval, std::uint32_t lease);
+    bool queueOrPerform(Operation operation, std::uint16_t peer, const char* topic,
+                        const std::uint8_t* content, std::size_t size,
+                        std::uint32_t interval, std::uint32_t lease);
     bool perform(const Waiting& waiting);
     Link* link(std::uint16_t peer, bool create);
     void fail(std::uint16_t peer, SendError error);
     void connected(std::uint16_t peer);
     void runLinks(std::uint32_t now);
+    void runChecks(std::uint32_t now);
+    void runSessions(std::uint32_t now);
+    void finish(Check& check, StackEventType type, CheckResult result, SendError error,
+                std::uint32_t now);
+    Check* checkFor(Operation operation);
+    void noteActivity(std::uint16_t peer, std::uint32_t now);
+    // Authenticates again with peer, keeping a working session until the new
+    // one is confirmed, or finds a route and a session if there is none.
+    void reconnect(std::uint16_t peer);
     void runHopWait(std::uint32_t now);
     void runQueue(std::uint32_t now);
     bool sendNow(const OutgoingPacket& packet, std::uint32_t now);

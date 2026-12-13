@@ -306,6 +306,16 @@ A node may start or receive a new authentication attempt with a peer while its c
 
 The node that receives `AUTHO` verifies its signature, activates the new session, and sends an [ACK](#531-ack) protected with the new session. The node that started authentication uses the new session to check the `ACK` and activates the session only after the check succeeds. Until then, it retains its existing session if one is active.
 
+When a new session replaces an active one, packets the peer protected with the replaced session may still be queued or in transit. A node MAY keep the replaced session's keys for a short grace period so that these packets are not rejected. A node that does so MUST follow all of these rules:
+
+1. It uses the replaced session's keys only to check and decrypt received packets. It MUST NOT protect any new or retransmitted packet with them. All packets it sends use the new session.
+2. It keeps the replaced session's own record of received counters and checks each packet against that record, as described in [Repeated Packets](#433-repeated-packets). A packet that was already accepted under the replaced session is a repeat. It does not start a new record.
+3. The grace period has a fixed maximum. The maximum is no longer than the time a single packet can take to cross the mesh, including hop retransmissions, and is a few seconds for typical settings. When the grace period ends, the node deletes the replaced session's keys.
+4. It keeps at most one replaced session for each peer. If the new session is itself replaced, the node deletes the older replaced session's keys at once.
+5. If the current session ends for any other reason, such as expiry or a restart, the node deletes the replaced session's keys at the same time.
+
+A node tries the current session first. It uses the replaced session only for a packet that fails the current session's check.
+
 If the `ACK` does not arrive, the initiating node can retransmit the same `AUTHO`. Relays forward a repeated `AUTHO` so it can reach the destination again. If the destination receives the same valid `AUTHO` again, it sends another protected `ACK` without creating another session. It keeps enough information about the completed authentication to recognize the repeat while the session is active. Retry timing and the number of attempts are implementation decisions. If the `ACK` still does not arrive within the implementation's timeout, the initiating node MUST stop retrying and report authentication failure to the application.
 
 If a node does not receive an expected reply to a protected message, it can authenticate with the other node again and establish a new session. A missing reply can also be caused by a lost packet or a failed route. If the session ends before delivery is confirmed, the node reports that delivery is unknown to the application. The application decides whether to send the message again using the new session.

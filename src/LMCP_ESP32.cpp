@@ -332,6 +332,39 @@ bool LMCP_ESP32::send(const char* to, const void* data, std::size_t size, bool r
 
 void LMCP_ESP32::onData(LMCP_DataHandler handler) { onData_ = handler; }
 
+bool LMCP_ESP32::sendConfirmed(std::uint16_t to, const void* data, std::size_t size,
+                               LMCP_DeliveryHandler handler, bool reliable) {
+    if (!handler) return false;
+    if (!stack_.sendConfirmed(to, static_cast<const std::uint8_t*>(data), size, reliable)) return false;
+    onDelivery_ = handler;
+    return true;
+}
+
+bool LMCP_ESP32::sendConfirmed(const char* to, const void* data, std::size_t size,
+                               LMCP_DeliveryHandler handler, bool reliable) {
+    const std::uint16_t id = idOf(to);
+    if (id == 0) {
+        say(false, "LMCP: unknown node name \"%s\"", to != nullptr ? to : "");
+        return false;
+    }
+    return sendConfirmed(id, data, size, handler, reliable);
+}
+
+bool LMCP_ESP32::ping(std::uint16_t node, LMCP_PongHandler handler) {
+    if (!handler || !stack_.ping(node)) return false;
+    onPong_ = handler;
+    return true;
+}
+
+bool LMCP_ESP32::ping(const char* node, LMCP_PongHandler handler) {
+    const std::uint16_t id = idOf(node);
+    if (id == 0) {
+        say(false, "LMCP: unknown node name \"%s\"", node != nullptr ? node : "");
+        return false;
+    }
+    return ping(id, handler);
+}
+
 // Messaging.
 bool LMCP_ESP32::offerTopic(Topic& topic) {
     topic.offered = stack_.offer(topic.name, topic.onRequest ? &LMCP_ESP32::requestThunk : nullptr,
@@ -502,6 +535,23 @@ void LMCP_ESP32::handleEvent(const LMCP::StackEvent& event) {
     case LMCP::StackEventType::Message:
         if (event.message != nullptr) handleMessage(*event.message);
         break;
+    case LMCP::StackEventType::Delivery: {
+        // Clear first so the handler can start the next confirmed send.
+        LMCP_DeliveryHandler handler = std::move(onDelivery_);
+        onDelivery_ = nullptr;
+        const LMCP_Delivery delivery{event.peer, event.result == LMCP::CheckResult::Ok,
+                                     event.result == LMCP::CheckResult::NoAnswer, event.error};
+        if (handler) handler(delivery);
+        break;
+    }
+    case LMCP::StackEventType::Pong: {
+        LMCP_PongHandler handler = std::move(onPong_);
+        onPong_ = nullptr;
+        const LMCP_Pong pong{event.peer, event.result == LMCP::CheckResult::Ok,
+                             event.result == LMCP::CheckResult::NoAnswer, event.roundTrip, event.error};
+        if (handler) handler(pong);
+        break;
+    }
     }
 }
 

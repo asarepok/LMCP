@@ -35,6 +35,15 @@ void CounterWindow::clear() {
 
 bool CounterWindow::isAvailable() const { return size_ != 0; }
 
+bool CounterWindow::moveTo(CounterWindow& destination) {
+    if (&destination == this || !isAvailable() || destination.size_ != size_) return false;
+    std::memcpy(destination.storage_, storage_, size_);
+    destination.highest_ = highest_;
+    destination.hasHighest_ = hasHighest_;
+    clear();
+    return true;
+}
+
 ReceivedCounter CounterWindow::recordAuthenticated(std::uint32_t counter) {
     if (!isAvailable()) return ReceivedCounter::Unavailable;
     const std::size_t bits = size_ * 8;
@@ -421,10 +430,21 @@ IdentityResult IdentityStore::accept(const IdentityRecord& record, const std::ui
     return IdentityResult::Accepted;
 }
 
-Session::Session(std::uint8_t* receivedStorage, std::size_t receivedStorageSize)
+Session::Session(std::uint8_t* receivedStorage, std::size_t receivedStorageSize,
+                 std::uint8_t* previousStorage, std::size_t previousStorageSize)
     : received_(receivedStorage, receivedStorageSize), sendCounter_(), isInitiator_(false),
       authenticationFinish_{}, authenticationPeerId_(0), authenticationPacketId_(0),
-      hasAuthenticationFinish_(false), expiryTime_(0), hasExpiry_(false) {}
+      hasAuthenticationFinish_(false), expiryTime_(0), hasExpiry_(false),
+      previous_(previousStorage, previousStorage == nullptr ? 0 : previousStorageSize),
+      previousIsInitiator_(false), previousUntil_(0), previousUsable_(false) {}
+
+void Session::clearPrevious() {
+    previousKeys_.clear();
+    previous_.clear();
+    previousIsInitiator_ = false;
+    previousUntil_ = 0;
+    previousUsable_ = false;
+}
 
 bool Session::activate(SessionKeys& candidate, bool isInitiator) {
     if (!candidate.isReady() || !received_.isAvailable()) return false;
@@ -433,7 +453,21 @@ bool Session::activate(SessionKeys& candidate, bool isInitiator) {
         crypto_verify16(keys_.initiatorToResponderKey(), candidate.initiatorToResponderKey()) == 0 &&
         crypto_verify16(keys_.responderToInitiatorKey(), candidate.responderToInitiatorKey()) == 0 &&
         std::memcmp(keys_.sessionValue(), candidate.sessionValue(), SESSION_VALUE_SIZE) == 0) return false;
-    if (!candidate.moveTo(keys_)) return false;
+    // Keep at most one replaced session, and only its receive state. See §4.3.1.
+    clearPrevious();
+    if (keys_.isReady() && previous_.isAvailable()) {
+        SessionKeys old;
+        keys_.moveTo(old);
+        if (!candidate.moveTo(keys_)) {
+            old.moveTo(keys_);
+            return false;
+        }
+        old.moveTo(previousKeys_);
+        received_.moveTo(previous_);
+        previousIsInitiator_ = isInitiator_;
+    } else if (!candidate.moveTo(keys_)) {
+        return false;
+    }
     received_.clear();
     sendCounter_.resetForNewSession();
     isInitiator_ = isInitiator;
@@ -457,6 +491,7 @@ bool Session::activateAfterFirstReceive(SessionKeys& candidate, std::uint32_t co
 }
 
 void Session::clear() {
+    clearPrevious();
     keys_.clear();
     received_.clear();
     sendCounter_.resetForNewSession();
@@ -485,7 +520,27 @@ bool Session::setExpiry(std::uint32_t expiryTime) {
     return true;
 }
 
+bool Session::expiryTime(std::uint32_t& time) const {
+    if (!isActive() || !hasExpiry_) return false;
+    time = expiryTime_;
+    return true;
+}
+
+bool Session::isInitiator() const { return isInitiator_; }
+
+bool Session::keepPreviousUntil(std::uint32_t untilTime) {
+    if (!previousKeys_.isReady()) return false;
+    previousUntil_ = untilTime;
+    previousUsable_ = true;
+    return true;
+}
+
+bool Session::hasPrevious() const { return previousKeys_.isReady(); }
+
 bool Session::expireIfDue(std::uint32_t currentTime) {
+    if (previousKeys_.isReady() &&
+        (!previousUsable_ || static_cast<std::int32_t>(currentTime - previousUntil_) >= 0))
+        clearPrevious();
     if (!isActive() || !hasExpiry_ || static_cast<std::int32_t>(currentTime - expiryTime_) < 0) return false;
     clear();
     return true;
@@ -506,8 +561,17 @@ ProtectedPacketResult Session::decrypt(const std::uint8_t* packet, std::size_t p
                                        PlaintextValidator validate) {
     if (!isActive()) return ProtectedPacketResult::Unavailable;
     const auto& key = isInitiator_ ? keys_.responderToInitiatorKey() : keys_.initiatorToResponderKey();
-    return decryptTrackedPacket(key, keys_.sessionValue(), received_, packet, packetSize,
-                                body, capacity, bodySize, counter, validate);
+    const ProtectedPacketResult result = decryptTrackedPacket(
+        key, keys_.sessionValue(), received_, packet, packetSize, body, capacity, bodySize, counter, validate);
+    if (result != ProtectedPacketResult::Invalid || !previousUsable_ || !previousKeys_.isReady())
+        return result;
+    // A packet sent before the replacement may still arrive. See §4.3.1.
+    const auto& previousKey = previousIsInitiator_ ? previousKeys_.responderToInitiatorKey()
+                                                   : previousKeys_.initiatorToResponderKey();
+    const ProtectedPacketResult previous = decryptTrackedPacket(
+        previousKey, previousKeys_.sessionValue(), previous_, packet, packetSize,
+        body, capacity, bodySize, counter, validate);
+    return previous == ProtectedPacketResult::Invalid ? result : previous;
 }
 
 bool Session::rememberAuthenticationFinish(std::uint16_t peerId, std::uint16_t packetId,

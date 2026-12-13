@@ -148,6 +148,8 @@ public:
     bool isAvailable() const;
     // Call only after the packet's authentication tag has been verified.
     ReceivedCounter recordAuthenticated(std::uint32_t counter);
+    // Give this window's state to a window of the same size, then clear this one.
+    bool moveTo(CounterWindow& destination);
 
 private:
     std::uint8_t* storage_;
@@ -168,9 +170,12 @@ ProtectedPacketResult decryptTrackedPacket(
     PlaintextValidator validate = nullptr);
 
 // One active session with its send counter and received-counter window. See §4.3.1.
+// With previousStorage, a replaced session's keys can still receive for a short
+// grace period: they never send, keep their own window, and end with the session.
 class Session {
 public:
-    Session(std::uint8_t* receivedStorage, std::size_t receivedStorageSize);
+    Session(std::uint8_t* receivedStorage, std::size_t receivedStorageSize,
+            std::uint8_t* previousStorage = nullptr, std::size_t previousStorageSize = 0);
     Session(const Session&) = delete;
     Session& operator=(const Session&) = delete;
     // Replaces the active session only when the candidate and counter window are ready.
@@ -185,9 +190,19 @@ public:
     bool matchesPeer(std::uint16_t networkId, std::uint16_t ownId, std::uint16_t peerId) const;
     // The node supplies the expiry time and calls expireIfDue(). See architecture.md §4.3.1.
     bool setExpiry(std::uint32_t expiryTime);
+    // Also deletes the replaced session's keys once their grace period ends.
     bool expireIfDue(std::uint32_t currentTime);
+    // Let the session replaced by the last activate() receive until untilTime.
+    // Until this is called the replaced keys are not used, and the next
+    // expireIfDue() deletes them. Returns false when nothing was replaced.
+    bool keepPreviousUntil(std::uint32_t untilTime);
+    bool hasPrevious() const;
+    // False when no expiry is set. Used to renew a session before it expires.
+    bool expiryTime(std::uint32_t& time) const;
+    // True on the node that started the authentication for this session.
+    bool isInitiator() const;
     // New packets use new counters, including when an encryption attempt fails.
-    // Retransmit the original encrypted packet unchanged.
+    // Retransmit the original encrypted packet unchanged. Only the current keys send.
     bool encrypt(const std::uint8_t* body, std::size_t bodySize,
                  std::uint8_t* packet, std::size_t capacity, std::size_t& packetSize);
     ProtectedPacketResult decrypt(const std::uint8_t* packet, std::size_t packetSize,
@@ -216,6 +231,12 @@ private:
     bool hasAuthenticationFinish_;
     std::uint32_t expiryTime_;
     bool hasExpiry_;
+    void clearPrevious();
+    SessionKeys previousKeys_;
+    CounterWindow previous_;
+    bool previousIsInitiator_;
+    std::uint32_t previousUntil_;
+    bool previousUsable_;
 };
 
 // Role bits in an identity record. See architecture.md §4.1.1.
