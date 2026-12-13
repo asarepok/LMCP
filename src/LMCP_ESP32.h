@@ -217,6 +217,9 @@ private:
     bool fail();
     void updateLed();
     bool offerTopic(Topic& topic);
+    static constexpr std::uint32_t MESSAGE_WAIT_MS = 20;  // ms without room before a line is dropped
+    static constexpr std::uint32_t REPLY_WAIT_MS = 200;
+    void say(bool reply, const char* format, ...) __attribute__((format(printf, 3, 4)));
     void report(const char* text, std::uint16_t peer = 0);
     void startListening();
     void handleRadio();

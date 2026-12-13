@@ -6,6 +6,8 @@
 #include <esp_mac.h>
 #include <esp_random.h>
 
+#include <cstdarg>
+#include <cstdio>
 #include <cstring>
 
 namespace {
@@ -107,16 +109,43 @@ bool LMCP_ESP32::seedRandom() {
     return random_.ready();
 }
 
-void LMCP_ESP32::report(const char* text, std::uint16_t peer) {
-    console_.print("LMCP: ");
-    console_.print(text);
-    if (peer != 0) {
-        console_.print(' ');
-        const char* peerName = stack_.nameOf(peer);
-        if (peerName != nullptr) console_.print(peerName);
-        else console_.printf("0x%04x", peer);
+// One line to the console. On a USB port that no program reads, a plain write
+// waits up to seconds, which would stop the node. So this writes only what the
+// console has room for, and drops the rest of the line once nothing drains for
+// a while: briefly for messages, longer for replies to the provisioning tool,
+// which is reading. A UART console drains steadily, so its lines go out whole.
+void LMCP_ESP32::say(bool reply, const char* format, ...) {
+    char text[200];
+    va_list arguments;
+    va_start(arguments, format);
+    int length = std::vsnprintf(text, sizeof(text) - 2, format, arguments);
+    va_end(arguments);
+    if (length < 0) return;
+    if (static_cast<std::size_t>(length) > sizeof(text) - 3) length = sizeof(text) - 3;
+    text[length++] = '\r';
+    text[length++] = '\n';
+    const std::uint32_t patience = reply ? REPLY_WAIT_MS : MESSAGE_WAIT_MS;
+    std::uint32_t progress = millis();
+    for (int sent = 0; sent < length;) {
+        const int room = console_.availableForWrite();
+        if (room > 0) {
+            const int chunk = room < length - sent ? room : length - sent;
+            sent += static_cast<int>(console_.write(reinterpret_cast<const std::uint8_t*>(text + sent),
+                                                    static_cast<std::size_t>(chunk)));
+            progress = millis();
+        } else if (millis() - progress >= patience) {
+            return;
+        } else {
+            delay(1);
+        }
     }
-    console_.println();
+}
+
+void LMCP_ESP32::report(const char* text, std::uint16_t peer) {
+    if (peer == 0) return say(false, "LMCP: %s", text);
+    const char* peerName = stack_.nameOf(peer);
+    if (peerName != nullptr) say(false, "LMCP: %s %s", text, peerName);
+    else say(false, "LMCP: %s 0x%04x", text, peer);
 }
 
 // Provisioning lines from the computer. See Provisioning.h.
@@ -132,7 +161,7 @@ void LMCP_ESP32::readConsole() {
         line_[lineLength_] = '\0';
         lineLength_ = 0;
         char reply[160];
-        if (provisioner_.handle(line_, reply, sizeof(reply)) != 0) console_.println(reply);
+        if (provisioner_.handle(line_, reply, sizeof(reply)) != 0) say(true, "%s", reply);
     }
 }
 
@@ -184,7 +213,7 @@ bool LMCP_ESP32::begin(bool waitForProvisioning) {
     while (!provisioner_.provisioned()) {
         if (first || millis() - lastHello >= HELLO_EVERY_MS) {
             char hello[100];
-            if (provisioner_.hello(hello, sizeof(hello)) != 0) console_.println(hello);
+            if (provisioner_.hello(hello, sizeof(hello)) != 0) say(false, "%s", hello);
             report("this board is not provisioned yet. Connect it to your computer and run: lmcp add");
             lastHello = millis();
             first = false;
@@ -218,14 +247,14 @@ bool LMCP_ESP32::begin(bool waitForProvisioning) {
     radioEvent = false;
     const int16_t state = radio_.startReceive();
     if (state != RADIOLIB_ERR_NONE) {
-        console_.printf("LMCP: the radio is not responding (RadioLib error %d). Check the wiring, "
-                        "and that radio.begin() succeeded before lmcp.begin().\n", state);
+        say(false, "LMCP: the radio is not responding (RadioLib error %d). Check the wiring, "
+                        "and that radio.begin() succeeded before lmcp.begin().", state);
         return fail();
     }
     started_ = true;
     updateLed();
     const char* own = name();
-    console_.printf("LMCP: ready as %s (node 0x%04x, network 0x%04x)\n",
+    say(false, "LMCP: ready as %s (node 0x%04x, network 0x%04x)",
                     own != nullptr ? own : "unnamed node", nodeId(), stack_.networkId());
     return true;
 }
@@ -271,7 +300,7 @@ bool LMCP_ESP32::ignore(std::uint16_t id) {
 bool LMCP_ESP32::ignore(const char* nodeName) {
     const std::uint16_t id = idOf(nodeName);
     if (id == 0) {
-        console_.printf("LMCP: unknown node name \"%s\"\n", nodeName != nullptr ? nodeName : "");
+        say(false, "LMCP: unknown node name \"%s\"", nodeName != nullptr ? nodeName : "");
         return false;
     }
     return ignore(id);
@@ -284,7 +313,7 @@ bool LMCP_ESP32::send(std::uint16_t to, const void* data, std::size_t size, bool
 bool LMCP_ESP32::send(const char* to, const void* data, std::size_t size, bool reliable) {
     const std::uint16_t id = idOf(to);
     if (id == 0) {
-        console_.printf("LMCP: unknown node name \"%s\"\n", to != nullptr ? to : "");
+        say(false, "LMCP: unknown node name \"%s\"", to != nullptr ? to : "");
         return false;
     }
     return send(id, data, size, reliable);
@@ -296,7 +325,7 @@ void LMCP_ESP32::onData(LMCP_DataHandler handler) { onData_ = handler; }
 bool LMCP_ESP32::offerTopic(Topic& topic) {
     topic.offered = stack_.offer(topic.name, topic.onRequest ? &LMCP_ESP32::requestThunk : nullptr,
                                  topic.onPublish ? &LMCP_ESP32::publishThunk : nullptr, &topic);
-    if (!topic.offered) console_.printf("LMCP: cannot offer topic \"%s\"\n", topic.name);
+    if (!topic.offered) say(false, "LMCP: cannot offer topic \"%s\"", topic.name);
     return topic.offered;
 }
 
@@ -385,7 +414,7 @@ bool LMCP_ESP32::request(const char* node, const char* topic, LMCP_ResponseHandl
                          const void* content, std::size_t size) {
     const std::uint16_t id = idOf(node);
     if (id == 0) {
-        console_.printf("LMCP: unknown node name \"%s\"\n", node != nullptr ? node : "");
+        say(false, "LMCP: unknown node name \"%s\"", node != nullptr ? node : "");
         return false;
     }
     return request(id, topic, handler, content, size);
@@ -413,7 +442,7 @@ bool LMCP_ESP32::subscribe(const char* node, const char* topic, std::uint32_t in
                            LMCP_UpdateHandler handler, std::uint32_t lease) {
     const std::uint16_t id = idOf(node);
     if (id == 0) {
-        console_.printf("LMCP: unknown node name \"%s\"\n", node != nullptr ? node : "");
+        say(false, "LMCP: unknown node name \"%s\"", node != nullptr ? node : "");
         return false;
     }
     return subscribe(id, topic, interval, handler, lease);
@@ -490,7 +519,7 @@ void LMCP_ESP32::handleMessage(const LMCP::MessageEvent& message) {
         }
         break;
     case MessageEventType::SubscriptionStarted:
-        console_.printf("LMCP: subscribed, updates every %lu ms\n", static_cast<unsigned long>(message.interval));
+        say(false, "LMCP: subscribed, updates every %lu ms", static_cast<unsigned long>(message.interval));
         break;
     case MessageEventType::SubscriptionRefused:
         report("subscription refused by", message.peer);
