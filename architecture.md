@@ -98,7 +98,7 @@ Every radio participant in the mesh is a **node**.
 
 A node has a unique protocol address and participates in the network according to its authorized roles and local configuration.
 
-All nodes in a network MUST use the same radio settings: frequency, spreading factor, bandwidth, coding rate, and sync word. Nodes with different settings cannot receive each other. The deployment distributes these settings to each node together with its identity.
+All nodes in a network MUST use radio settings that let them receive each other's packets, such as the same frequency, spreading factor, bandwidth, and sync word. The radio MUST send variable-length packets of up to 255 bytes (see [Packet Size](#33-packet-size)) and MUST check each received packet with its CRC, because some LMCP messages are not otherwise protected against corruption.
 
 ### 2.2 Roles
 
