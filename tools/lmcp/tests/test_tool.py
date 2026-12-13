@@ -137,6 +137,11 @@ class WipeTest(unittest.TestCase):
         self.assertEqual(find_nvs(self.ARDUINO), (0x9000, 0x5000))
         moved = partition_table((0, 0, 0x10000, 0x100000, b"factory"), (1, 2, 0x310000, 0x6000, b"nvs"))
         self.assertEqual(find_nvs(moved), (0x310000, 0x6000))
+        # A second NVS partition for the sketch's own use: Preferences uses the one named nvs.
+        two = partition_table((1, 2, 0x9000, 0x4000, b"app_data"), (1, 2, 0xD000, 0x5000, b"nvs"))
+        self.assertEqual(find_nvs(two), (0xD000, 0x5000))
+        unnamed = partition_table((1, 2, 0x9000, 0x4000, b"settings"))
+        self.assertEqual(find_nvs(unnamed), (0x9000, 0x4000))
         with self.assertRaises(FlashError):
             find_nvs(partition_table((0, 0, 0x10000, 0x100000, b"factory")))
         with self.assertRaises(FlashError):

@@ -17,14 +17,22 @@ class FlashError(Exception):
 
 
 def find_nvs(table):
-    """Returns (offset, size) of the first NVS partition in a partition table image."""
+    """Returns (offset, size) of the NVS partition that Preferences uses: the one
+    labelled "nvs", or else the first NVS partition in the partition table image."""
+    found = []
     for start in range(0, len(table) - 31, 32):
-        magic, kind, subtype, offset, size = struct.unpack_from("<HBBII", table, start)
+        magic, kind, subtype, offset, size, label = struct.unpack_from("<HBBII16s", table, start)
         if magic != ENTRY_MAGIC:
             break  # 0xffff ends the table, 0xebeb starts its checksum entry
         if kind == DATA and subtype == NVS:
+            found.append((label.split(b"\0", 1)[0], offset, size))
+    for label, offset, size in found:
+        if label == b"nvs":
             return offset, size
-    raise FlashError("the board has no settings (NVS) partition")
+    if found:
+        return found[0][1], found[0][2]
+    raise FlashError("the board has no settings (NVS) partition, or its partition table is not at "
+                     f"0x{PARTITION_TABLE_OFFSET:x}. Nothing was erased.")
 
 
 def esptool(port, *arguments):
