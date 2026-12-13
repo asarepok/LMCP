@@ -32,7 +32,8 @@ void LMCP_Publish::send(const void* content, std::size_t contentSize) {
 
 LMCP_ESP32::LMCP_ESP32(PhysicalLayer& radio, Stream& console)
     : radio_(radio), console_(console), board_(), preferences_(), random_(), provisioner_(board_),
-      stack_(board_), storageOpen_(false), started_(false), line_{}, lineLength_(0),
+      stack_(board_), storageOpen_(false), started_(false), failed_(false),
+      ledPin_(LMCP_NO_LED), ledDriven_(false), ledLit_(false), line_{}, lineLength_(0),
       onData_(), topics_{}, requests_{}, subscriptions_{} {
     board_.owner = this;
 }
@@ -135,17 +136,48 @@ void LMCP_ESP32::readConsole() {
     }
 }
 
+void LMCP_ESP32::statusLed(std::uint8_t pin) { ledPin_ = pin; }
+
+// Blinks are half on, half off, so they look the same whichever level lights
+// the LED. Off means not driven: an LED lit by HIGH or by LOW stays dark.
+void LMCP_ESP32::updateLed() {
+    if (ledPin_ == LMCP_NO_LED) return;
+    const std::uint32_t half = failed_ ? 100 : provisioner_.provisioned() ? 0 : 500;  // ms
+    if (half == 0) {
+        if (!ledDriven_) return;
+        // A pin above the GPIO range is the core's addressable RGB_BUILTIN LED,
+        // which is switched off by writing LOW.
+        if (ledPin_ >= SOC_GPIO_PIN_COUNT) digitalWrite(ledPin_, LOW);
+        else pinMode(ledPin_, INPUT);
+        ledDriven_ = false;
+        return;
+    }
+    const bool lit = (millis() / half) % 2 == 0;
+    if (ledDriven_ && lit == ledLit_) return;
+    if (!ledDriven_) pinMode(ledPin_, OUTPUT);
+    digitalWrite(ledPin_, lit ? HIGH : LOW);
+    ledDriven_ = true;
+    ledLit_ = lit;
+}
+
+bool LMCP_ESP32::fail() {
+    failed_ = true;
+    updateLed();
+    return false;
+}
+
 bool LMCP_ESP32::begin(bool waitForProvisioning) {
     if (started_) return true;
     instance = this;
+    failed_ = false;
     if (!storageOpen_) storageOpen_ = preferences_.begin("lmcp", false);
     if (!storageOpen_) {
         report("cannot open flash storage");
-        return false;
+        return fail();
     }
     if (!seedRandom() || !provisioner_.start()) {
         report("no random numbers available");
-        return false;
+        return fail();
     }
     std::uint32_t lastHello = 0;
     bool first = true;
@@ -158,6 +190,7 @@ bool LMCP_ESP32::begin(bool waitForProvisioning) {
             first = false;
         }
         readConsole();
+        updateLed();
         if (!waitForProvisioning) return false;
         delay(10);  // lets other tasks and the watchdog run
     }
@@ -167,13 +200,13 @@ bool LMCP_ESP32::begin(bool waitForProvisioning) {
         break;
     case LMCP::BeginResult::InvalidCredentials:
         report("the stored identity is invalid. Provision this board again (lmcp wipe, then lmcp add)");
-        return false;
+        return fail();
     case LMCP::BeginResult::StorageFailed:
         report("stored state is missing. Provision this board again (lmcp wipe, then lmcp add)");
-        return false;
+        return fail();
     default:
         report("cannot start");
-        return false;
+        return fail();
     }
     stack_.onEvent(&LMCP_ESP32::eventThunk, this);
     for (Topic& topic : topics_)
@@ -187,9 +220,10 @@ bool LMCP_ESP32::begin(bool waitForProvisioning) {
     if (state != RADIOLIB_ERR_NONE) {
         console_.printf("LMCP: the radio is not responding (RadioLib error %d). Check the wiring, "
                         "and that radio.begin() succeeded before lmcp.begin().\n", state);
-        return false;
+        return fail();
     }
     started_ = true;
+    updateLed();
     const char* own = name();
     console_.printf("LMCP: ready as %s (node 0x%04x, network 0x%04x)\n",
                     own != nullptr ? own : "unnamed node", nodeId(), stack_.networkId());
@@ -219,6 +253,7 @@ void LMCP_ESP32::handleRadio() {
 
 void LMCP_ESP32::loop() {
     readConsole();
+    updateLed();
     if (!started_) return;
     handleRadio();
     stack_.poll();

@@ -37,6 +37,13 @@
 
 // begin(LMCP_DONT_WAIT) returns at once on a board that is not provisioned.
 constexpr bool LMCP_DONT_WAIT = false;
+// No status LED. Also what statusLed() uses on a board without LED_BUILTIN.
+constexpr std::uint8_t LMCP_NO_LED = 0xff;
+#ifdef LED_BUILTIN
+constexpr std::uint8_t LMCP_BUILTIN_LED = LED_BUILTIN;
+#else
+constexpr std::uint8_t LMCP_BUILTIN_LED = LMCP_NO_LED;
+#endif
 
 // A request this node answers. Call reply(), busy() or refuse() once; with
 // none of them the requester gets an empty OK answer.
@@ -109,6 +116,12 @@ public:
     // starts listening. Returns false if the node cannot start; the reason is
     // printed to the console.
     bool begin(bool waitForProvisioning = true);
+    // An LED that shows LMCP's state: a slow blink while waiting for lmcp add,
+    // a fast blink when the node cannot start (the reason is on the console),
+    // off when running. Without a pin it uses the board's LED_BUILTIN, which
+    // depends on the board chosen in Tools > Board. LMCP releases the pin while
+    // the LED is off, so LEDs lit by HIGH or by LOW both work. Call before begin().
+    void statusLed(std::uint8_t pin = LMCP_BUILTIN_LED);
     bool isProvisioned() const;
     // Call from loop() as often as possible.
     void loop();
@@ -188,6 +201,10 @@ private:
     LMCP::Stack stack_;
     bool storageOpen_;
     bool started_;
+    bool failed_;
+    std::uint8_t ledPin_;
+    bool ledDriven_;
+    bool ledLit_;
     char line_[LMCP::Provisioner::MAX_LINE];
     std::size_t lineLength_;
     LMCP_DataHandler onData_;
@@ -197,6 +214,8 @@ private:
 
     bool seedRandom();
     void readConsole();
+    bool fail();
+    void updateLed();
     bool offerTopic(Topic& topic);
     void report(const char* text, std::uint16_t peer = 0);
     void startListening();

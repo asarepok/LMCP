@@ -25,6 +25,12 @@ std::uint8_t altitude = 40;
 void setup() {
   Serial.begin(115200);
   delay(1000);  // time to open the Serial Monitor
+
+  // The board's LED blinks slowly until provisioned, fast if something is
+  // wrong (the reason is in the Serial Monitor), and is off when running.
+  // It is the LED of the board chosen in Tools > Board; for another LED, give
+  // its pin, for example lmcp.statusLed(8).
+  lmcp.statusLed();
   SPI.begin(4, 5, 6, 7);
 
   // Every node must use the same frequency, bandwidth, spreading factor and
