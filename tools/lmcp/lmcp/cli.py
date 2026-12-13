@@ -7,6 +7,7 @@ import sys
 
 from . import __version__
 from .board import Board, BoardError, candidate_ports, probe
+from .flash import FlashError, erase_settings
 from .network import Network, NetworkError, home, network_names
 from .record import ROLE_BITS, build_record, names_blob, normalize_name, role_bits, MAX_NAMES
 
@@ -146,10 +147,24 @@ def create_network(name):
     return network, root_key
 
 
-def choose_name(network, given):
+def choose_name(network, given, replace):
+    """Returns (name, existing node or None). An existing node is given to this
+    board only with replace, or when the user agrees."""
     while True:
+        answer = given if given is not None else ask("Name for this node")
+        stored = normalize_name(answer)
+        existing = network.find_name(stored) if stored else None
+        if existing is not None:
+            question = (f"{stored} is already node {existing['id']}. Give this board its identity? "
+                        f"The old board can no longer join. [y/N]")
+            if replace or (interactive() and ask(question, "n").lower() in ("y", "yes")):
+                return stored, existing
+            if given is not None or not interactive():
+                raise Stop(f"there is already a node named {stored}. To give this board its identity, "
+                           f"for example after lmcp wipe or to replace a broken board, add --replace")
+            continue
         try:
-            return network.check_new_name(given if given is not None else ask("Name for this node"))
+            return network.check_new_name(answer), None
         except NetworkError as error:
             if given is not None or not interactive():
                 raise Stop(f"cannot use that node name: {error}") from None
@@ -182,14 +197,20 @@ def add(args):
         network, root_key = create_network(args.network)
 
     known = network.find_key(info.public_key)
+    replaced = None
     if known is not None:
         # The board was provisioned but its answer was lost: give it the same record again.
-        name, node_id, roles = known["name"], known["id"], known["roles"]
+        name, node_id, roles, version = known["name"], known["id"], known["roles"], known["version"]
         print(f"This board is {name} (node {node_id}); sending its record again.")
     else:
-        name = choose_name(network, args.name)
-        roles = choose_roles(args.roles)
-        node_id = network.next_node_id()
+        name, replaced = choose_name(network, args.name, args.replace)
+        if replaced is not None:
+            # Same Node ID with a newer version: nodes accept only a newer record for a known ID.
+            node_id, version = replaced["id"], replaced["version"] + 1
+            roles = choose_roles(args.roles) if args.roles is not None else replaced["roles"]
+        else:
+            roles = choose_roles(args.roles)
+            node_id, version = network.next_node_id(), 1
 
     if root_key is None:
         try:
@@ -197,7 +218,7 @@ def add(args):
         except NetworkError as error:
             raise Stop(str(error)) from None
 
-    record = build_record(network.network_id, node_id, role_bits(roles), 1, info.public_key, root_key.sign)
+    record = build_record(network.network_id, node_id, role_bits(roles), version, info.public_key, root_key.sign)
     everyone = [(n["id"], n["name"]) for n in network.nodes if n["id"] != node_id] + [(node_id, name)]
     everyone.sort()
     if len(everyone) > MAX_NAMES:
@@ -210,9 +231,49 @@ def add(args):
         raise Stop(f"provisioning failed: {error}") from None
     if answered != node_id:
         raise Stop(f"the board answered with node {answered}, expected {node_id}")
-    if known is None:
-        network.add_node(name, node_id, roles, 1, info.public_key)
+    if replaced is not None:
+        replaced.update(roles=roles, version=version, public_key=info.public_key.hex())
+        network.save()
+    elif known is None:
+        network.add_node(name, node_id, roles, version, info.public_key)
     print(f"{name} is node {node_id}. Plug in the next board and run lmcp add again.")
+
+
+# --- lmcp wipe -----------------------------------------------------------------
+
+def wipe(args):
+    port = args.port
+    if port is None:
+        ports = candidate_ports()
+        if not ports:
+            raise Stop("no USB serial port found. Plug in the board with a data USB cable.")
+        if len(ports) > 1:
+            if not interactive():
+                raise Stop("several USB serial ports found: " + ", ".join(d for d, _ in ports) + ". Choose one with --port")
+            print("USB serial ports:")
+            for number, (device, description) in enumerate(ports, 1):
+                print(f"  {number}) {device} ({description})")
+            while True:
+                answer = ask("Which board", "1")
+                if answer.isdigit() and 1 <= int(answer) <= len(ports):
+                    break
+                print(f"  Answer 1 to {len(ports)}.")
+            port = ports[int(answer) - 1][0]
+        else:
+            port = ports[0][0]
+    print(f"This erases the saved settings of the board on {port}: its LMCP identity, and anything else the "
+          f"sketch saved with Preferences, such as WiFi passwords. The sketch stays.")
+    if not args.yes:
+        if not interactive():
+            raise Stop("add --yes to erase without a question")
+        if ask("Erase? [y/N]", "n").lower() not in ("y", "yes"):
+            raise Stop("nothing erased")
+    try:
+        erase_settings(port)
+    except FlashError as error:
+        raise Stop(str(error)) from None
+    print("Erased. The board restarts waiting to be provisioned: run lmcp add. "
+          "To give it its old name back, answer yes when lmcp add asks, or use --replace.")
 
 
 # --- entry point ---------------------------------------------------------------
@@ -229,12 +290,20 @@ def main(argv=None):
     add_parser.add_argument("--roles", help="endpoint, relay, admin, comma-separated; or ground")
     add_parser.add_argument("--port", help="serial port, for example COM5 or /dev/ttyACM0 (found automatically)")
     add_parser.add_argument("--network", help="network name, when you have more than one")
+    add_parser.add_argument("--replace", action="store_true",
+                            help="give this board the identity of an existing node with the same name")
+    wipe_parser = commands.add_parser("wipe", help="erase a board's identity and saved settings",
+                                      description="Erase the board's saved settings (the NVS partition) "
+                                                  "with esptool. The sketch stays; the board restarts "
+                                                  "waiting for lmcp add.")
+    wipe_parser.add_argument("--port", help="serial port (found automatically when there is one)")
+    wipe_parser.add_argument("--yes", action="store_true", help="erase without asking")
     args = parser.parse_args(argv)
     if args.command is None:
         parser.print_help()
         return 1
     try:
-        {"add": add}[args.command](args)
+        {"add": add, "wipe": wipe}[args.command](args)
         return 0
     except (Stop, NetworkError) as error:
         print(f"lmcp: {error}", file=sys.stderr)

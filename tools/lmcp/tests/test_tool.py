@@ -8,6 +8,7 @@ its path, or build it in <repo>/build; without it those tests are skipped.
 import json
 import os
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -23,6 +24,7 @@ REPO = TOOL.parents[1]
 sys.path.insert(0, str(TOOL))
 
 from lmcp.board import Board, BoardError, parse_line  # noqa: E402
+from lmcp.flash import FlashError, erase_settings, find_nvs  # noqa: E402
 from lmcp.network import Network, NetworkError  # noqa: E402
 from lmcp.record import build_record, names_blob, normalize_name, read_record, role_bits, SIGNED_SIZE  # noqa: E402
 
@@ -109,6 +111,49 @@ class LineTest(unittest.TestCase):
         for other in ("LMCP: ready as drone", "LMCP HELLO v2 pub=" + self.PUB, "LMCP HELLO v1 pub=abcd",
                       "LMCP INFO v1 state=provisioned pub=" + self.PUB, "hello", ""):
             self.assertIsNone(parse_line(other), other)
+
+
+def partition_table(*entries):
+    """A partition table image: (type, subtype, offset, size, label) entries."""
+    table = b"".join(struct.pack("<HBBII16sI", 0x50AA, *entry, 0) for entry in entries)
+    table += struct.pack("<H", 0xEBEB) + b"\xff" * 30  # the checksum entry
+    return table + b"\xff" * (0xC00 - len(table))
+
+
+class WipeTest(unittest.TestCase):
+    ARDUINO = partition_table((1, 2, 0x9000, 0x5000, b"nvs"), (1, 0, 0xE000, 0x2000, b"otadata"),
+                              (0, 0x10, 0x10000, 0x140000, b"app0"))
+
+    def test_real_table(self):
+        # Read from an ESP32-C3 with the Arduino core's default partitions.
+        table = bytes.fromhex(
+            "aa50010200900000005000006e76730000000000000000000000000000000000"
+            "aa50010000e00000002000006f74616461746100000000000000000000000000"
+            "aa50001000000100000014006170703000000000000000000000000000000000"
+            "ebebffffffffffffffffffffffffffff972dae2ff872a0142d60bad124c0666b")
+        self.assertEqual(find_nvs(table + b"\xff" * 32), (0x9000, 0x5000))
+
+    def test_find_nvs(self):
+        self.assertEqual(find_nvs(self.ARDUINO), (0x9000, 0x5000))
+        moved = partition_table((0, 0, 0x10000, 0x100000, b"factory"), (1, 2, 0x310000, 0x6000, b"nvs"))
+        self.assertEqual(find_nvs(moved), (0x310000, 0x6000))
+        with self.assertRaises(FlashError):
+            find_nvs(partition_table((0, 0, 0x10000, 0x100000, b"factory")))
+        with self.assertRaises(FlashError):
+            find_nvs(b"\xff" * 0xC00)  # erased or unreadable table
+
+    def test_erases_only_the_nvs_partition(self):
+        calls = []
+
+        def run(port, *arguments):
+            calls.append(arguments)
+            if "read-flash" in arguments:
+                Path(arguments[-1]).write_bytes(self.ARDUINO)
+            return ""
+
+        self.assertEqual(erase_settings("/dev/x", run), (0x9000, 0x5000))
+        self.assertEqual(calls[0][:5], ("--after", "no-reset", "read-flash", "0x8000", "0xc00"))
+        self.assertEqual(calls[1], ("erase-region", "0x9000", "0x5000"))
 
 
 @unittest.skipUnless(FIXTURE.is_file(), f"build lmcp_board_fixture first ({FIXTURE})")
@@ -208,6 +253,24 @@ class EndToEndTest(TemporaryHome):
         self.assertEqual(code, 0, output)
         self.assertIn("ground is node 2.", output)
         self.assertEqual(read_record(bytes.fromhex(self.stored(device)["rec"]))[2], 0x06)
+
+    def test_replace_a_board(self):
+        old = self.board(1)
+        code, output = self.lmcp("add", "--port", old, "--name", "drone", "--roles", "endpoint",
+                                 "--network", "drone-net")
+        self.assertEqual(code, 0, output)
+        new = self.board(150)  # a wiped or replacement board has a new key
+        code, output = self.lmcp("add", "--port", new, "--name", "drone", "--roles", "endpoint")
+        self.assertEqual(code, 1)
+        self.assertIn("--replace", output)
+        code, output = self.lmcp("add", "--port", new, "--name", "Drone", "--replace")
+        self.assertEqual(code, 0, output)
+        self.assertIn("drone is node 1.", output)
+        network_id, node_id, roles, version, key, _ = read_record(bytes.fromhex(self.stored(new)["rec"]))
+        self.assertEqual((node_id, roles, version), (1, 0x04, 2))  # same ID and roles, newer version
+        node = Network.load("drone-net").nodes
+        self.assertEqual(len(node), 1)
+        self.assertEqual((node[0]["version"], node[0]["public_key"]), (2, key.hex()))
 
     def test_no_board_on_port(self):
         master, slave = os.openpty()

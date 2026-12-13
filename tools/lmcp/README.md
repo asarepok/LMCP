@@ -47,6 +47,16 @@ lmcp add --name drone --roles endpoint --port COM5
 - `--network NAME` chooses the network when you have more than one.
 - The password is read from `LMCP_PASSWORD` when there is no terminal to ask in.
 
+## Start a board again
+
+```
+lmcp wipe
+```
+
+This erases the board's saved settings with `esptool`: its LMCP identity, and anything else the sketch saved with `Preferences`, such as WiFi passwords. The sketch stays. The board restarts waiting for `lmcp add`. `--port` chooses the board when several are plugged in, and `--yes` skips the question.
+
+A wiped board has a new key. To give it back its old name and Node ID, run `lmcp add` with the same name and answer yes, or use `--replace`. This is also how you replace a broken board. The record gets a newer version, which the other nodes accept in place of the old one.
+
 ## Tests
 
 ```
