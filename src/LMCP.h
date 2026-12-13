@@ -140,6 +140,9 @@ public:
     RouteFailure failPending();
 
 private:
+    // Accept a MODI record. A newer record for another node ends the session
+    // with that node; a newer own record is applied. See §4.1.2.
+    bool acceptIdentityUpdate(const IdentityRecord& record);
     std::uint16_t nodeId_;
     std::uint16_t networkId_;
     bool relayEnabled_;

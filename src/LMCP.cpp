@@ -273,14 +273,30 @@ bool Node::broadcastIdentityUpdate(const IdentityRecord& record, std::uint32_t n
     header.packetId = id;
     if (!writeHeader(header, output.bytes, sizeof(output.bytes)) ||
         !writeModi({record}, output.bytes + HEADER_SIZE, MODI_BODY_SIZE)) return false;
-    if (identities_->accept(record, rootPublicKey_, networkId_, record.nodeId) != IdentityResult::Accepted) {
+    if (!acceptIdentityUpdate(record)) {
         lastSendError_ = SendError::AuthenticationFailed;
         return false;
     }
     output.size = HEADER_SIZE + MODI_BODY_SIZE;
     duplicates_.remember(header, now);
-    if (ownIdentity_ != nullptr && record.nodeId == nodeId_ &&
-        record.recordVersion > ownIdentity_->recordVersion) applyOwnIdentity(record);
+    return true;
+}
+
+bool Node::acceptIdentityUpdate(const IdentityRecord& record) {
+    const KnownIdentity* known = identities_->find(record.nodeId);
+    const std::uint16_t before = known != nullptr ? known->recordVersion : 0;
+    if (identities_->accept(record, rootPublicKey_, networkId_, record.nodeId) != IdentityResult::Accepted)
+        return false;
+    // Sessions authenticated with a replaced record end on both sides, so a
+    // revoked node is stopped at once and peers authenticate again. See §4.1.2.
+    if (record.nodeId == nodeId_) {
+        if (ownIdentity_ != nullptr && record.recordVersion > ownIdentity_->recordVersion) {
+            applyOwnIdentity(record);
+            for (std::size_t i = 0; i < sessionCount_; ++i) sessions_[i].clear();
+        }
+    } else if (record.recordVersion > before) {
+        if (Session* session = sessionWith(record.nodeId)) session->clear();
+    }
     return true;
 }
 
@@ -465,13 +481,10 @@ ReceiveOutcome Node::receive(const std::uint8_t* packet, std::size_t packetSize,
         static_cast<MessageType>(header.messageType) == MessageType::MODI) {
         Modi update{};
         if (!readModi(packet + HEADER_SIZE, packetSize - HEADER_SIZE, update) ||
-            identities_->accept(update.identity, rootPublicKey_, networkId_, update.identity.nodeId) !=
-                IdentityResult::Accepted) {
+            !acceptIdentityUpdate(update.identity)) {
             outcome.check = ProcessResult::SecurityFailed;
             return outcome;
         }
-        if (ownIdentity_ != nullptr && update.identity.nodeId == nodeId_ &&
-            update.identity.recordVersion > ownIdentity_->recordVersion) applyOwnIdentity(update.identity);
         if (duplicates_.contains(header, now)) {
             outcome.check = ProcessResult::Repeated;
             return outcome;

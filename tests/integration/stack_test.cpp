@@ -545,6 +545,37 @@ void test_broadcast_identity_reaches_the_node_through_a_relay() {
     TEST_ASSERT_FALSE(mesh.ground.broadcastIdentity(update.data(), update.size() - 1));
 }
 
+void test_identity_update_ends_sessions_on_both_sides() {
+    Mesh mesh;
+    mesh.begin();
+    const std::uint8_t reading[] = {7};
+    TEST_ASSERT_TRUE(mesh.ground.send(1, reading, sizeof(reading)));
+    mesh.run(10000);
+    TEST_ASSERT_TRUE(mesh.ground.isConnected(1));
+    TEST_ASSERT_TRUE(mesh.drone.isConnected(3));
+
+    // The drone's roles change. Its sessions were authenticated with the old
+    // record, so they end on the drone and on the node that accepted the update.
+    const auto update = signedRecord(mesh.air, 0, LMCP::ROLE_RELAY | LMCP::ROLE_ENDPOINT, 2, mesh.air.rootPrivate);
+    TEST_ASSERT_TRUE(mesh.ground.broadcastIdentity(update.data(), update.size()));
+    mesh.run(3000);
+    TEST_ASSERT_FALSE(mesh.ground.isConnected(1));
+    TEST_ASSERT_FALSE(mesh.drone.isConnected(3));
+
+    // Both authenticate again with the new record and communicate as before.
+    const std::size_t before = mesh.count(0, LMCP::StackEventType::Data);
+    TEST_ASSERT_TRUE(mesh.ground.send(1, reading, sizeof(reading)));
+    mesh.run(10000);
+    TEST_ASSERT_EQUAL_UINT(before + 1, mesh.count(0, LMCP::StackEventType::Data));
+    TEST_ASSERT_TRUE(mesh.ground.isConnected(1));
+
+    // The same record again changes nothing.
+    TEST_ASSERT_TRUE(mesh.ground.broadcastIdentity(update.data(), update.size()));
+    mesh.run(3000);
+    TEST_ASSERT_TRUE(mesh.ground.isConnected(1));
+    TEST_ASSERT_TRUE(mesh.drone.isConnected(3));
+}
+
 void test_confirmed_send_reports_delivery() {
     Mesh mesh;
     mesh.begin();
@@ -710,6 +741,7 @@ int main() {
     RUN_TEST(test_failed_sequence_save_sends_no_route_request);
     RUN_TEST(test_rejects_bad_destinations);
     RUN_TEST(test_broadcast_identity_reaches_the_node_through_a_relay);
+    RUN_TEST(test_identity_update_ends_sessions_on_both_sides);
     RUN_TEST(test_confirmed_send_reports_delivery);
     RUN_TEST(test_confirmed_send_and_ping_to_unreachable_peer_fail);
     RUN_TEST(test_ping_reports_round_trip);

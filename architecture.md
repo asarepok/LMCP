@@ -254,6 +254,8 @@ A node MUST retain the newest record version and roles it knows for each node ac
 
 If the updated record is the node's own, the node replaces its stored identity record with it and MUST retain the new record across restarts. It uses the new roles immediately and presents the new record when it next authenticates. Peers that have received the update reject the older record, so a node that restarted with its older record could not authenticate with them.
 
+A session is authenticated with the records the two nodes held at the time, so a newer record ends it. When a node accepts a newer record version for another node, it MUST end its current session with that node at once, as described in [Session Keys](#431-session-keys). When a node accepts a newer version of its own record, it MUST end all of its current sessions. This applies to every newer version, not only to removed roles. A node whose roles were removed loses its sessions immediately instead of when they expire. Nodes that still need to communicate authenticate again and present the newer record.
+
 If storing a newer record or version fails, the node still applies it immediately and reports the storage failure locally.
 
 **Security limitation:** A node that misses an update may continue to accept the previous roles. If a removed administrator role is used by an attacker, a node that missed the update may accept unauthorized management commands. LMCP accepts this risk for now; the broadcast does not guarantee that every node receives the update.
