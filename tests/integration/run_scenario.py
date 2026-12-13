@@ -38,7 +38,7 @@ def stream_fixture_events(fixture, marker, name):
     print(f"{name} scenario sent {len(events)} packet events")
 
 
-def run_live_scenario(secure=False, static=False, messaging=False):
+def run_live_scenario(secure=False, static=False, messaging=False, bench=False):
     if not (ROOT / "build" / "liblmcp.a").is_file():
         raise RuntimeError("Build the library first: cmake --build build --target lmcp")
     if not (NS3 / "ns3").is_file():
@@ -51,10 +51,13 @@ def run_live_scenario(secure=False, static=False, messaging=False):
         except OSError as error:
             raise RuntimeError("Start the LMCP ns-3 simulation capture in Wireshark first") from error
         shutil.copytree(source, target, dirs_exist_ok=True)
+        program = ("live_routing --messaging=1" if messaging else
+                   "live_routing --static=1" if static else
+                   "live_routing --secure=1" if secure else "live_routing")
+        if bench:
+            program += " --bench=1"
         process = subprocess.Popen(
-            [str(NS3 / "ns3"), "run", "live_routing --messaging=1" if messaging else
-             "live_routing --static=1" if static else
-             "live_routing --secure=1" if secure else "live_routing"],
+            [str(NS3 / "ns3"), "run", program],
             cwd=NS3, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, bufsize=1,
         )
@@ -83,6 +86,8 @@ def main():
     parser.add_argument("scenario", nargs="?", choices=("rreq", "data", "authentication", "routing", "secure", "static", "messaging"), default=None)
     parser.add_argument("--packet", choices=("rreq", "data"), help=argparse.SUPPRESS)
     parser.add_argument("--fixture", type=Path, default=ROOT / "build" / "lmcp_packet_fixture")
+    parser.add_argument("--bench", action="store_true",
+                        help="Put all radios in range; A and C ignore each other")
     args = parser.parse_args()
     scenario = args.scenario or args.packet or "rreq"
     if scenario == "authentication":
@@ -90,7 +95,7 @@ def main():
         return 0
     if scenario in ("routing", "secure", "static", "messaging"):
         return run_live_scenario(secure=scenario == "secure", static=scenario == "static",
-                                 messaging=scenario == "messaging")
+                                 messaging=scenario == "messaging", bench=args.bench)
     source = ROOT / "tests" / "integration" / "ns3" / "direct_lora.cc"
     target = NS3 / "scratch" / "direct_lora.cc"
     fixture = args.fixture.resolve()

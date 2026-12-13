@@ -64,7 +64,9 @@ ReceiveCheckResult checkReceivedPacket(const std::uint8_t* packet, std::size_t p
                                        PacketHeader& header);
 
 enum class ProcessResult : std::uint8_t {
-    Accepted, Repeated, InvalidPacket, WrongNextHop, SecurityFailed, TooOld, MissingSession
+    Accepted, Repeated, InvalidPacket, WrongNextHop, SecurityFailed, TooOld, MissingSession,
+    // Sent by a node on the receiver's ignore list (Node::ignore), for bench tests.
+    Ignored
 };
 
 // The message handler checks signatures and identity records for the visible

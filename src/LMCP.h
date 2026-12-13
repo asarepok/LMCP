@@ -76,6 +76,17 @@ public:
     // The active session with peerId, or nullptr.
     Session* sessionWith(std::uint16_t peerId);
 
+    // For bench tests with every node in one room: drop every packet whose
+    // Current Sender ID is nodeId, as if that node were out of range. Packets
+    // from that node forwarded by another node still arrive. This is not a
+    // security feature: the Current Sender ID is not protected. Returns false
+    // when the list is full or nodeId is this node, 0 or broadcast.
+    static constexpr std::size_t MAX_IGNORED_NODES = 8;
+    bool ignore(std::uint16_t nodeId);
+    void stopIgnoring();
+    bool isIgnoring(std::uint16_t nodeId) const;
+    std::size_t ignoredCount() const;
+
     // Saves the advanced sequence before returning a new RREQ. On save failure,
     // no packet is returned. The sender remembers its own RREQ. See §6.3.
     bool requestRoute(std::uint16_t destinationId, std::uint8_t hopLimit,
@@ -155,6 +166,8 @@ private:
     SendError lastSendError_;
     SaveIdentity saveIdentity_;
     bool storageFailed_;
+    std::uint16_t ignored_[MAX_IGNORED_NODES];
+    std::size_t ignoredCount_;
 
     bool makeProtected(MessageType type, std::uint16_t destinationId,
                        const std::uint8_t* body, std::size_t bodySize,

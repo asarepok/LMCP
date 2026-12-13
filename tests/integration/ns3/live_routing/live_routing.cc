@@ -36,6 +36,8 @@ bool cHeardA = false;
 bool secureMode = false;
 bool staticMode = false;
 bool messagingMode = false;
+// All radios within range of each other; A and C ignore each other (Node::ignore).
+bool benchMode = false;
 // Application messaging scenario (architecture.md §8): C offers "battery" and
 // "telemetry"; A requests one and subscribes to the other.
 std::array<lmcp::Messenger*, 3> messengers{};
@@ -352,12 +354,14 @@ void onReceive(unsigned destination, Ptr<const Packet> packet) {
     emit(destination == 1 ? 1 : 3, packet, source, static_cast<int>(destination));
     std::vector<uint8_t> bytes(packet->GetSize());
     packet->CopyData(bytes.data(), bytes.size());
-    if (destination == 2 && source == 0) cHeardA = true;
     lmcp::OutgoingPacket outputs[2]{};
     std::uint8_t plaintext[lmcp::MAX_ENCRYPTED_BODY_SIZE]{};
     const std::uint32_t now = static_cast<std::uint32_t>(Simulator::Now().GetMilliSeconds());
     const auto result = nodes[destination]->receive(bytes.data(), bytes.size(), now, false,
                                                      outputs, plaintext, sizeof(plaintext));
+    // C must never act on a packet transmitted by A; in bench mode it hears A but ignores it.
+    if (destination == 2 && source == 0 && result.check != lmcp::ProcessResult::Ignored) cHeardA = true;
+    if (result.check == lmcp::ProcessResult::Ignored) return;
     if (result.deliverData) {
         // The plaintext the receiver decrypted, for viewing only. It is never sent.
         std::vector<uint8_t> decrypted(bytes.begin(), bytes.begin() + lmcp::HEADER_SIZE);
@@ -433,6 +437,7 @@ int main(int argc, char** argv) {
     CommandLine command(__FILE__);
     command.AddValue("secure", "Run authentication and encrypted DATA after route discovery", secureMode);
     command.AddValue("static", "Install static routes and send PING/PONG through the relay", staticMode);
+    command.AddValue("bench", "Place all radios in range; A and C ignore each other", benchMode);
     command.AddValue("messaging", "Authenticate, then request and subscribe with application messaging", messagingMode);
     command.Parse(argc, argv);
     if (messagingMode) secureMode = true;
@@ -484,6 +489,7 @@ int main(int argc, char** argv) {
                  &cStore, rootPublic, &cRecord, staticMode ? &cStatic : nullptr);
     if (!a.start(0, 0) || !b.start(0, 0) || !c.start(0, 0)) return 1;
     nodes = {&a, &b, &c};
+    if (benchMode && (!a.ignore(3) || !c.ignore(1))) return 1;
 
     lmcp::MessengerSettings settings = lmcp::defaultMessengerSettings();
     settings.responseWait = 5000;
@@ -509,7 +515,7 @@ int main(int argc, char** argv) {
     for (unsigned i = 0; i < radios.size(); ++i) {
         radios[i] = CreateObject<SimpleEndDeviceLoraPhy>();
         auto position = CreateObject<ConstantPositionMobilityModel>();
-        position->SetPosition(Vector(i * 100.0, 0, 0));
+        position->SetPosition(Vector(i * (benchMode ? 1.0 : 100.0), 0, 0));
         radios[i]->SetMobility(position);
         radios[i]->SetChannel(channel);
         channel->Add(radios[i]);

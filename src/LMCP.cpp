@@ -1,4 +1,5 @@
 #include "LMCP.h"
+#include "internal/ByteOrder.h"
 
 #include <cstring>
 
@@ -29,7 +30,25 @@ Node::Node(std::uint16_t nodeId, std::uint16_t networkId,
       awaitingPong_(false),
       pendingBytes_{}, pending_(pendingBytes_, sizeof(pendingBytes_)),
       pendingHeader_{}, hasPending_(false), lastSendError_(SendError::None),
-      saveIdentity_(saveIdentity), storageFailed_(false) {}
+      saveIdentity_(saveIdentity), storageFailed_(false), ignored_{}, ignoredCount_(0) {}
+
+bool Node::ignore(std::uint16_t nodeId) {
+    if (nodeId == nodeId_ || nodeId == 0 || nodeId == 0xffff) return false;
+    if (isIgnoring(nodeId)) return true;
+    if (ignoredCount_ == MAX_IGNORED_NODES) return false;
+    ignored_[ignoredCount_++] = nodeId;
+    return true;
+}
+
+void Node::stopIgnoring() { ignoredCount_ = 0; }
+
+bool Node::isIgnoring(std::uint16_t nodeId) const {
+    for (std::size_t i = 0; i < ignoredCount_; ++i)
+        if (ignored_[i] == nodeId) return true;
+    return false;
+}
+
+std::size_t Node::ignoredCount() const { return ignoredCount_; }
 
 bool Node::start(std::uint32_t now, std::uint32_t packetIdReuseWait) {
     // A separate copy would keep authenticating with roles replaced by MODI.
@@ -391,6 +410,12 @@ ReceiveOutcome Node::receive(const std::uint8_t* packet, std::size_t packetSize,
     output[0].size = output[1].size = 0;
     ReceiveOutcome outcome{};
     outcome.check = ProcessResult::InvalidPacket;
+    // Bench tests: a packet transmitted by an ignored node was never heard.
+    if (ignoredCount_ != 0 && packet != nullptr && packetSize >= HEADER_SIZE &&
+        isIgnoring(detail::readUint16(packet + 10))) {
+        outcome.check = ProcessResult::Ignored;
+        return outcome;
+    }
     expireSessions(now);
     PacketHeader header{};
     if (identities_ != nullptr && rootPublicKey_ != nullptr &&

@@ -273,6 +273,53 @@ void test_overheard_forward_acknowledges_data() {
                            headerOf(atB[0]).messageType);
 }
 
+void test_ignored_node_is_not_heard_directly() {
+    lmcp::RouteEntry aRoutes[3]{}, bRoutes[3]{}, cRoutes[3]{};
+    lmcp::DuplicateRecord aSeen[8]{}, bSeen[8]{}, cSeen[8]{};
+    StoredSequence aStored{0, 0, false}, bStored{0, 0, false}, cStored{0, 0, false};
+    SignedIdentity bIdentity(2);
+    lmcp::Node a(1, 0x1234, 2, aRoutes, 3, aSeen, 8, 1000, 0, saveSequence, &aStored);
+    lmcp::Node b(2, 0x1234, 2, bRoutes, 3, bSeen, 8, 1000, 0, saveSequence, &bStored,
+                 nullptr, 0, nullptr, nullptr, nullptr, nullptr,
+                 bIdentity.rootPublic, &bIdentity.record);
+    lmcp::Node c(3, 0x1234, 2, cRoutes, 3, cSeen, 8, 1000, 0, saveSequence, &cStored);
+    TEST_ASSERT_TRUE(a.start(0, 0));
+    TEST_ASSERT_TRUE(b.start(0, 0));
+    TEST_ASSERT_TRUE(c.start(0, 0));
+
+    // The list rejects this node, 0 and broadcast, keeps one entry per node,
+    // and holds at most MAX_IGNORED_NODES.
+    TEST_ASSERT_FALSE(c.ignore(3));
+    TEST_ASSERT_FALSE(c.ignore(0));
+    TEST_ASSERT_FALSE(c.ignore(0xffff));
+    TEST_ASSERT_TRUE(c.ignore(1));
+    TEST_ASSERT_TRUE(c.ignore(1));
+    TEST_ASSERT_EQUAL_UINT(1, c.ignoredCount());
+    for (std::uint16_t id = 10; id < 10 + lmcp::Node::MAX_IGNORED_NODES - 1; ++id)
+        TEST_ASSERT_TRUE(c.ignore(id));
+    TEST_ASSERT_FALSE(c.ignore(99));
+    c.stopIgnoring();
+    TEST_ASSERT_FALSE(c.isIgnoring(1));
+    TEST_ASSERT_TRUE(c.ignore(1));
+
+    lmcp::OutgoingPacket request{}, fromB[2]{}, fromC[2]{}, spare[2]{};
+    std::uint8_t body[32]{};
+    TEST_ASSERT_TRUE(a.requestRoute(3, 2, 0, request));
+    // C hears A's own broadcast and drops it, so it learns no route to A from it.
+    auto direct = c.receive(request.bytes, request.size, 1, false, spare, body, sizeof(body));
+    TEST_ASSERT_TRUE(direct.check == lmcp::ProcessResult::Ignored);
+    TEST_ASSERT_EQUAL_UINT8(0, direct.outgoingCount);
+    TEST_ASSERT_NULL(c.routes().select(1));
+
+    // B's forward of the same RREQ, with Source ID A, is accepted: route via B.
+    auto atB = b.receive(request.bytes, request.size, 2, false, fromB, body, sizeof(body));
+    TEST_ASSERT_EQUAL_UINT8(1, atB.outgoingCount);
+    auto atC = c.receive(fromB[0].bytes, fromB[0].size, 3, false, fromC, body, sizeof(body));
+    TEST_ASSERT_TRUE(atC.check == lmcp::ProcessResult::Accepted);
+    TEST_ASSERT_EQUAL_UINT8(1, atC.outgoingCount);
+    TEST_ASSERT_EQUAL_UINT16(2, c.routes().select(1)->nextHopId);
+}
+
 void test_sequence_save_failure_prevents_transmission_and_restart_reuses_saved_value() {
     StoredSequence aStored{0, 0, true}, cStored{4, 0, true};
     lmcp::RouteEntry aRoutes[2]{}, cRoutes[2]{};
@@ -349,6 +396,7 @@ int main() {
     RUN_TEST(test_relay_role_requires_a_verified_identity);
     RUN_TEST(test_route_miss_does_not_acknowledge_data);
     RUN_TEST(test_overheard_forward_acknowledges_data);
+    RUN_TEST(test_ignored_node_is_not_heard_directly);
     RUN_TEST(test_sequence_save_failure_prevents_transmission_and_restart_reuses_saved_value);
     RUN_TEST(test_sequence_loads_from_file_after_reboot);
     return UNITY_END();

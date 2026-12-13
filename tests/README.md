@@ -123,6 +123,16 @@ python3 tests/integration/run_scenario.py static
 
 A is an administrator-enabled node in this scenario. It broadcasts one signed `SRC` listing A → B → C. That packet installs routes to both ends of the path, including C's route back to A. The terminal prints each route installed by the real `Node` instances. Wireshark shows the `SRC` path in the Info column. After installation, A and C authenticate, A sends a protected `PING`, and C sends a protected `PONG` back through B. The scenario prints `PASS` only if A receives the matching `PONG` and both directions used the static routes. No `RREQ` is sent.
 
+## Bench mode: every node in range
+
+On a desk, every radio hears every other one, so nothing would need a relay. To test routing anyway, a node can ignore chosen nodes: it drops any packet whose Current Sender ID is on its ignore list, as if that node were out of range. A packet that another node forwards still arrives. Add `--bench` to any live scenario to try this in the simulation:
+
+```sh
+python3 tests/integration/run_scenario.py messaging --bench
+```
+
+All three radios are then 1 m apart, A ignores C, and C ignores A, so every packet must still go through B. Wireshark shows C's radio receiving A's frames, but C does not act on them. The scenario fails if it does.
+
 ## Application messaging in Wireshark
 
 Keep the same capture open and run:
