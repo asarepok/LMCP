@@ -266,10 +266,11 @@ def list_nodes(args):
     if not network.nodes:
         print("No nodes yet. Plug in a board and run lmcp add.")
         return
-    print(f"  {'NAME':<16} {'NODE':>6}  {'VERSION':>7}  ROLES")
+    print(f"  {'NAME':<16} {'NODE ID':>7}  {'VERSION':>7}  ROLES")
     for node in sorted(network.nodes, key=lambda n: n["id"]):
         pending = "" if node.get("delivered", True) else "   (not delivered yet: run lmcp sync)"
-        print(f"  {node['name']:<16} {node['id']:>6}  {node['version']:>7}  {describe_roles(node['roles'])}{pending}")
+        print(f"  {node['name']:<16} {node['id']:>7}  {node['version']:>7}  {describe_roles(node['roles'])}{pending}")
+    print(f"The next board you add becomes node {network.next_node_id()}.")
 
 
 def existing_network(name):
