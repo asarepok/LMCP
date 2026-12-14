@@ -62,6 +62,40 @@ lmcp add --name drone --roles endpoint --port COM5
 
 A change that could not be delivered is kept, and `lmcp list` marks it. Nothing is lost: run `lmcp sync` when a board is plugged in.
 
+## Watch the network and chat
+
+Plug in the ground station's board (a node with the admin role) and run:
+
+```
+lmcp app
+```
+
+The network screen asks every other node for its health report every 10 seconds and puts them together:
+
+- **Overall state:** healthy, degraded or critical, with the reasons.
+- **Paths:** the path to each node, rebuilt from the nodes' routing tables. Each path shows its weakest link, its expected transmissions (ETX), lost reports and ping time.
+- **Links:** each link in both directions, with the average SNR, the margin above the lowest SNR the radio can receive, RSSI, lowest SNR and ETX over the last minute.
+- **Nodes:** status, route, loss, ping (average, lowest, highest, jitter), packets forwarded, airtime, drops and restarts.
+- **Network averages** and the events, such as a node becoming unreachable and how long it took to come back.
+
+Only admin nodes get health reports; other nodes refuse them.
+
+Press `c` for the chat screen, and `n` to go back. `lmcp chat` starts on the chat screen. Pick a contact, type a message and press Enter. Each message shows whether the other node confirmed it: ✓ delivered, ? unconfirmed or ✗ failed. A chat message must fit in one packet: up to 222 bytes, which is about one long sentence.
+
+- `--interval` sets the seconds between reports (default 10).
+- `--sf` tells the app the radio's spreading factor (default 7), which sets the lowest usable SNR.
+- Every measurement is saved to `~/.lmcp/logs/` as a CSV file. `--log FILE` saves it somewhere else, and `--no-log` saves nothing.
+
+To try the app without radios, run the simulated mesh from the repository root. It runs drone, relay1, relay2 and ground with the library's own code and gives the ground node a port:
+
+```
+cmake --build build --target lmcp_mesh_fixture
+./build/lmcp_mesh_fixture --fail-relay2 45,75
+lmcp app --port /dev/ttys012
+```
+
+`--fail-relay2 45,75` switches relay2 off from 45 s to 75 s, to show how the network notices and recovers.
+
 ## Start a board again
 
 ```

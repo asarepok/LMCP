@@ -5,10 +5,10 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "lmcp"
 dynamic = ["version"]
-description = "Provisioning tool for LMCP LoRa mesh boards"
+description = "Provisioning, network monitoring and chat for LMCP LoRa mesh boards"
 readme = "README.md"
 requires-python = ">=3.9"
-dependencies = ["pyserial>=3.5", "cryptography>=42", "esptool>=5"]
+dependencies = ["pyserial>=3.5", "cryptography>=42", "esptool>=5", "textual>=0.80"]
 
 [project.scripts]
 lmcp = "lmcp.cli:main"

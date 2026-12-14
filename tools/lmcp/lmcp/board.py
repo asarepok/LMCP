@@ -1,5 +1,6 @@
 """Finding boards on serial ports and talking the LMCP provisioning lines."""
 
+import os
 import time
 from dataclasses import dataclass
 
@@ -92,6 +93,9 @@ class Board:
         try:
             connection.open()
         except (serial.SerialException, OSError) as error:
+            if not os.path.exists(device):
+                raise BoardError(f"there is no port {device}. Check the name: plugged-in boards "
+                                 "are found automatically without --port") from None
             raise BoardError(f"cannot open {device}: it may be in use, for example by the "
                              f"Arduino Serial Monitor. Close it and try again. ({error})") from None
         # On ESP32 boards DTR and RTS drive reset and boot mode. The port opens with

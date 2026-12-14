@@ -1,23 +1,30 @@
 // A complete LMCP node. Flash the same sketch to every board; provisioning
 // gives each board its name and role (for example drone, relay1, ground).
 //
-// Wiring for an ESP32-C3 and an RA-02 (SX1278) module:
-//   RA-02   ESP32-C3
-//   3.3V    3V3        (never 5 V)
-//   GND     GND
-//   SCK     GPIO 4
-//   MISO    GPIO 5
-//   MOSI    GPIO 6
-//   NSS     GPIO 7
-//   DIO0    GPIO 3
-//   RST     GPIO 10
-// Fit the 433 MHz antenna before powering the module.
+// Wiring for an RA-02 (SX1278) module. The sketch picks the pins for the
+// board chosen in Tools > Board.
+//   RA-02   ESP32-C3   ESP32 (classic dev kit)
+//   3.3V    3V3        3V3        (never 5 V)
+//   GND     GND        GND
+//   SCK     GPIO 4     GPIO 18
+//   MISO    GPIO 5     GPIO 19
+//   MOSI    GPIO 6     GPIO 23
+//   NSS     GPIO 7     GPIO 5
+//   DIO0    GPIO 3     GPIO 26
+//   RST     GPIO 10    GPIO 14
+// Fit the 433 MHz antenna before powering the module. On a classic ESP32,
+// never use GPIO 6 to 11: they belong to the flash chip.
 
 #include <RadioLib.h>
 #include <LMCP_ESP32.h>
 
-//                         NSS  DIO0  RESET  DIO1
-SX1278 radio = new Module(7,   3,    10,    RADIOLIB_NC);
+#if CONFIG_IDF_TARGET_ESP32C3
+const int PIN_SCK = 4, PIN_MISO = 5, PIN_MOSI = 6, PIN_NSS = 7, PIN_DIO0 = 3, PIN_RST = 10;
+#else
+const int PIN_SCK = 18, PIN_MISO = 19, PIN_MOSI = 23, PIN_NSS = 5, PIN_DIO0 = 26, PIN_RST = 14;
+#endif
+
+SX1278 radio = new Module(PIN_NSS, PIN_DIO0, PIN_RST, RADIOLIB_NC);
 LMCP_ESP32 lmcp(radio);
 
 std::uint8_t altitude = 40;
@@ -33,7 +40,7 @@ void setup() {
   // board chosen, the LED may stay on. For another LED, give its pin, for
   // example lmcp.statusLed(8).
   lmcp.statusLed();
-  SPI.begin(4, 5, 6, 7);
+  SPI.begin(PIN_SCK, PIN_MISO, PIN_MOSI, PIN_NSS);
 
   // Every node must use the same frequency, bandwidth, spreading factor and
   // sync word. Unset fields keep RadioLib's defaults: 434.0 MHz, 125 kHz,

@@ -437,6 +437,66 @@ def wipe(args):
 
 # --- entry point ---------------------------------------------------------------
 
+# --- lmcp app and lmcp chat ---------------------------------------------------
+
+def running_board(port):
+    """The port of a provisioned board to use as the application's radio."""
+    if port:
+        return port
+    found = []
+    for device, description in candidate_ports():
+        info, _ = probe(device)
+        if info is not None and info.state == "provisioned":
+            found.append((device, description, info))
+    if not found:
+        raise Stop("no provisioned LMCP board answered. Plug in the board of this computer's node "
+                   "(for example the ground station), close any Serial Monitor, or give --port")
+    if len(found) == 1:
+        return found[0][0]
+    print("Provisioned boards:")
+    for number, (device, description, info) in enumerate(found, 1):
+        print(f"  {number}) {device} ({description}, node {info.node_id})")
+    while True:
+        answer = ask("Which board", "1")
+        if answer.isdigit() and 1 <= int(answer) <= len(found):
+            return found[int(answer) - 1][0]
+        print(f"  Answer 1 to {len(found)}.")
+
+
+def run_app(args, mode):
+    try:
+        from .app import LmcpApp
+    except ImportError:
+        raise Stop("the app needs the textual package: python3 -m pip install textual") from None
+    import time as clock
+    from .link import Connection, Controller, Log
+    device = running_board(args.port)
+    log = None
+    if not args.no_log:
+        path = args.log or home() / "logs" / f"lmcp-{clock.strftime('%Y%m%d-%H%M%S')}.csv"
+        log = Log(path)
+    try:
+        connection = Connection(device)
+    except BoardError as error:
+        raise Stop(str(error)) from None
+    controller = Controller(connection.send, spreading_factor=args.sf, interval=args.interval, log=log)
+    try:
+        LmcpApp(connection, controller, mode).run()
+    finally:
+        connection.close()
+        if log is not None:
+            log.close()
+            print(f"Measurements saved in {log.path}")
+
+
+def app(args):
+    run_app(args, "network")
+
+
+def chat(args):
+    run_app(args, "chat")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="lmcp", description="Set up boards for an LMCP network. Most people only need: lmcp add")
@@ -483,13 +543,25 @@ def main(argv=None):
                                                   "waiting for lmcp add.")
     wipe_parser.add_argument("--port", help="serial port (found automatically when there is one)")
     wipe_parser.add_argument("--yes", action="store_true", help="erase without asking")
+    for name, function, text in (("app", "network", "watch the network's health through the plugged-in node"),
+                                 ("chat", "chat", "chat with other nodes through the plugged-in node")):
+        sub = commands.add_parser(name, help=text,
+                                  description=f"{text[0].upper()}{text[1:]}. The board stays the computer's "
+                                              f"radio while the app runs. Press n for the network screen, "
+                                              f"c for chat.")
+        sub.add_argument("--port", help="serial port of the board (found automatically)")
+        sub.add_argument("--sf", type=int, default=7, choices=range(6, 13), metavar="SF",
+                         help="the network's LoRa spreading factor, for SNR margins (default 7)")
+        sub.add_argument("--interval", type=float, default=10.0, help="seconds between health reports (default 10)")
+        sub.add_argument("--log", help="CSV file for the measurements (default ~/.lmcp/logs/lmcp-<time>.csv)")
+        sub.add_argument("--no-log", action="store_true", help="do not save measurements")
     args = parser.parse_args(argv)
     if args.command is None:
         parser.print_help()
         return 1
     try:
         {"add": add, "list": list_nodes, "roles": roles, "revoke": revoke, "sync": sync,
-         "wipe": wipe}[args.command](args)
+         "wipe": wipe, "app": app, "chat": chat}[args.command](args)
         return 0
     except (Stop, NetworkError) as error:
         print(f"lmcp: {error}", file=sys.stderr)
