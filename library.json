@@ -1,0 +1,13 @@
+{
+  "name": "LMCP",
+  "version": "0.1.0",
+  "description": "LoRa Mesh Communication Protocol for ESP32 boards with an SX1278 radio",
+  "repository": { "type": "git", "url": "https://github.com/asarepok/LMCP.git" },
+  "frameworks": "arduino",
+  "platforms": "espressif32",
+  "dependencies": [
+    { "owner": "jgromes", "name": "RadioLib", "version": "^8.0.0" }
+  ],
+  "export": { "include": ["src", "examples", "library.properties", "library.json", "README.md"] },
+  "build": { "srcDir": "src", "includeDir": "src" }
+}
