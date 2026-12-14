@@ -90,6 +90,7 @@ public:
     // security feature: the Current Sender ID is not protected. Returns false
     // when the list is full or nodeId is this node, 0 or broadcast.
     static constexpr std::size_t MAX_IGNORED_NODES = 8;
+    static constexpr std::uint32_t DEFAULT_RESPONDER_WAIT_MS = 30000;
     bool ignore(std::uint16_t nodeId);
     void stopIgnoring();
     bool isIgnoring(std::uint16_t nodeId) const;
@@ -104,6 +105,10 @@ public:
     bool beginAuthentication(std::uint16_t peerId, std::uint32_t now, OutgoingPacket& output);
     bool retryAuthenticationFinish(OutgoingPacket& output) const;
     void cancelAuthentication();
+    // How long this node, having answered an AUTHA, waits for the AUTHO before
+    // it gives up and can authenticate again. A new AUTHA from the same node
+    // also ends the wait. See §4.2.
+    void setResponderWait(std::uint32_t milliseconds);
 
     // DATA uses hop ACKs; DATAI does not. Both may request a delivery ACK. See §5.6 and §7.1.
     // messaging sets Flags bit 1: data starts with an application messaging header (§8).
@@ -165,6 +170,8 @@ private:
     std::uint8_t authoBytes_[MAX_PACKET_SIZE];
     std::size_t authoSize_;
     std::uint16_t authoPacketId_;
+    std::uint32_t respondedAt_;
+    std::uint32_t responderWait_;
     PacketHeader deliveryHeader_;
     bool awaitingDelivery_;
     std::uint16_t pingPacketId_;
@@ -180,6 +187,7 @@ private:
     std::uint16_t ignored_[MAX_IGNORED_NODES];
     std::size_t ignoredCount_;
 
+    void endStaleResponse(std::uint16_t newPeerId, std::uint32_t now);
     bool makeProtected(MessageType type, std::uint16_t destinationId,
                        const std::uint8_t* body, std::size_t bodySize,
                        std::uint32_t now, OutgoingPacket& output);

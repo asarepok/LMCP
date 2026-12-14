@@ -98,6 +98,9 @@ struct Air {
     std::int8_t snr[3][3] = {{0, 36, -40}, {34, 0, 12}, {-44, 10, 0}};
     std::uint8_t rootPrivate[64]{}, rootPublic[32]{};
     unsigned transmissions = 0;
+    // The next `dropCount` packets of message type `dropType` reach no one.
+    std::uint8_t dropType = 0;
+    unsigned dropCount = 0;
 
     Air() {
         std::uint8_t seed[32]{};
@@ -211,11 +214,16 @@ struct Mesh {
                     ++it;
                 }
             }
-            for (const InFlight& packet : arrived)
+            for (const InFlight& packet : arrived) {
+                if (air.dropCount != 0 && packet.bytes.size() > 1 && packet.bytes[1] == air.dropType) {
+                    --air.dropCount;
+                    continue;
+                }
                 for (unsigned to = 0; to < 3; ++to)
                     if (air.inRange[packet.from][to] && !air.switchedOff[to])
                         stacks[to]->receive(packet.bytes.data(), packet.bytes.size(),
                                             air.rssi[packet.from][to], air.snr[packet.from][to]);
+            }
             for (unsigned i = 0; i < 3; ++i)
                 if (!air.switchedOff[i]) stacks[i]->poll();
         }
@@ -385,6 +393,45 @@ void test_bench_mode_still_routes_through_relay() {
     TEST_ASSERT_NOT_NULL(route);
     TEST_ASSERT_EQUAL_UINT16(2, route->nextHopId);
     TEST_ASSERT_EQUAL_UINT8(2, route->hopCount);
+}
+
+void test_lost_authentication_reply_does_not_block_the_responder() {
+    Mesh mesh;
+    mesh.begin();
+    // The first AUTHREP from ground is lost. Ground waits for an AUTHO that
+    // never comes; the drone's next AUTHA must still get an answer.
+    mesh.air.dropType = static_cast<std::uint8_t>(LMCP::MessageType::AUTHREP);
+    mesh.air.dropCount = 1;
+    const std::uint8_t reading[] = {0xa1};
+    TEST_ASSERT_TRUE(mesh.drone.send(3, reading, sizeof(reading)));
+    mesh.run(30000);
+    TEST_ASSERT_EQUAL_UINT(0, mesh.air.dropCount);
+    TEST_ASSERT_TRUE(mesh.drone.isConnected(3));
+    TEST_ASSERT_TRUE(mesh.ground.isConnected(1));
+    TEST_ASSERT_NOT_NULL(mesh.last(2, LMCP::StackEventType::Data));
+    TEST_ASSERT_EQUAL_UINT(0, mesh.count(0, LMCP::StackEventType::SendFailed));
+}
+
+void test_unanswered_response_does_not_block_other_peers() {
+    Mesh mesh;
+    mesh.begin();
+    // The relay answers the drone, but the drone is switched off before the AUTHO.
+    mesh.air.dropType = static_cast<std::uint8_t>(LMCP::MessageType::AUTHREP);
+    mesh.air.dropCount = 3;
+    TEST_ASSERT_TRUE(mesh.drone.ping(2));
+    mesh.run(200);
+    while (mesh.air.dropCount == 3) mesh.run(5);
+    mesh.air.switchedOff[0] = true;
+    mesh.air.dropCount = 0;
+    // While the relay waits for the drone's AUTHO it answers no one else, but
+    // once its wait ends it authenticates with ground.
+    TEST_ASSERT_TRUE(mesh.ground.ping(2));
+    mesh.run(30000);
+    if (!mesh.ground.isConnected(2)) {
+        TEST_ASSERT_TRUE(mesh.ground.ping(2));
+        mesh.run(30000);
+    }
+    TEST_ASSERT_TRUE(mesh.ground.isConnected(2));
 }
 
 void test_unreachable_peer_reports_failure() {
@@ -990,6 +1037,8 @@ int main() {
     RUN_TEST(test_send_finds_route_and_authenticates_through_relay);
     RUN_TEST(test_request_and_subscription_by_name);
     RUN_TEST(test_bench_mode_still_routes_through_relay);
+    RUN_TEST(test_lost_authentication_reply_does_not_block_the_responder);
+    RUN_TEST(test_unanswered_response_does_not_block_other_peers);
     RUN_TEST(test_unreachable_peer_reports_failure);
     RUN_TEST(test_relay_lost_after_connecting_reports_failure);
     RUN_TEST(test_restart_keeps_sequence_and_known_identities);

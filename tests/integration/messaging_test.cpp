@@ -348,6 +348,36 @@ void test_lost_update_is_counted() {
     TEST_ASSERT_EQUAL_UINT32(1, update->event.lost);
 }
 
+void test_new_subscription_at_publisher_is_not_a_gap() {
+    Network n;
+    n.authenticate();
+    Messengers m(n);
+    std::uint8_t counter = 0;
+    TEST_ASSERT_TRUE(m.b.offer("telemetry", nullptr, telemetry, &counter));
+    TEST_ASSERT_TRUE(m.a.subscribe(2, "telemetry", 1000, 60000, 0));
+    n.pump(0);
+    std::uint32_t t = 100;
+    for (; t <= 3000; t += 100) {
+        m.a.poll(t);
+        m.b.poll(t);
+        n.pump(t);
+    }
+    TEST_ASSERT_EQUAL_UINT8(2, n.events[0].last(LMCP::MessageEventType::Update)->event.sequence);
+    // B lost the subscription (its lease ran out while A could not reach it);
+    // A, still subscribed, asks again and B starts numbering from 0.
+    n.published[1][0].active = false;
+    TEST_ASSERT_TRUE(m.a.subscribe(2, "telemetry", 1000, 60000, t));
+    n.pump(t);
+    for (; t <= 6000; t += 100) {
+        m.a.poll(t);
+        m.b.poll(t);
+        n.pump(t);
+    }
+    const Recorded* update = n.events[0].last(LMCP::MessageEventType::Update);
+    TEST_ASSERT_TRUE(update->event.sequence < 5);
+    TEST_ASSERT_EQUAL_UINT32(0, update->event.lost);
+}
+
 void test_lease_ends_when_renewals_are_lost() {
     Network n;
     n.authenticate();
@@ -452,6 +482,7 @@ int main() {
     RUN_TEST(test_lost_response_times_out_and_late_answer_is_ignored);
     RUN_TEST(test_subscription_publishes_renews_and_unsubscribes);
     RUN_TEST(test_lost_update_is_counted);
+    RUN_TEST(test_new_subscription_at_publisher_is_not_a_gap);
     RUN_TEST(test_lease_ends_when_renewals_are_lost);
     RUN_TEST(test_refused_and_unanswered_subscriptions);
     RUN_TEST(test_restarted_subscriber_stops_unwanted_updates);

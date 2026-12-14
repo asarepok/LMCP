@@ -103,6 +103,12 @@ bool AuthenticationAttempt::respond(std::uint16_t peerId, const AuthA& request, 
     return true;
 }
 
+bool AuthenticationAttempt::respondingTo(std::uint16_t& peerId) const {
+    if (phase_ != Phase::WaitingFinish || isInitiator_) return false;
+    peerId = peerId_;
+    return true;
+}
+
 bool AuthenticationAttempt::finish(std::uint16_t peerId, const AuthRep& reply, AuthO& message) {
     if (phase_ != Phase::WaitingReply || peerId != peerId_) return false;
     if (identities_.accept(reply.identity, rootKey_, identity_.networkId, peerId) != IdentityResult::Accepted) return false;

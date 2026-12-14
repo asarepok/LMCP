@@ -181,6 +181,8 @@ BeginResult Stack::begin() {
     core_ = new (coreStorage_) detail::StackCore(*this, record, key, root, known, knownCount, counters,
                                                  sequence, settings_);
     std::memset(key, 0, sizeof(key));
+    // The responder waits for every AUTHO the initiator may send. See §4.2.
+    core_->node.setResponderWait((settings_.authenticationAttempts + 1u) * settings_.authenticationWait);
     const bool nodeStarted = resumes
         ? core_->node.start(platform_.now(), settings_.duplicateRetention,
                             detail::readUint16(position), &Stack::savePacketPosition)

@@ -284,6 +284,8 @@ A challenge is a `uint8_t[16]` containing 16 random bytes. Each node generates a
 
 If two nodes send `AUTHA` to each other at the same time, the node with the lower Node ID MUST stop its own authentication attempt and respond to the other node's `AUTHA`. The node with the higher Node ID MUST continue its own attempt and ignore the other node's `AUTHA`.
 
+A node that has answered an `AUTHA` waits for the matching `AUTHO`. If its `AUTHREP` was lost, that `AUTHO` never comes, so the wait MUST end: when a new `AUTHA` arrives from the same node, which shows that node gave up on the earlier attempt, and after a time limit long enough for the other node's `AUTHO` retries. After the wait ends, the node can answer or start authentication with any node. The time limit is an implementation decision.
+
 After successful authentication, the nodes establish a session as described in [Session Keys](#431-session-keys). A session expires; its lifetime is an implementation decision. Once it expires, the nodes authenticate again before establishing a new session.
 
 ### 4.3 Private Messages
@@ -864,7 +866,7 @@ The publisher answers with a `RESPONSE`. With status OK, its content after the s
 
 A node holds at most one subscription for each subscriber and topic. A `SUBSCRIBE` for an existing subscription renews it: it replaces the interval and lease and starts the lease again.
 
-While the subscription lasts, the publisher sends a `PUBLISH` on the topic about once per granted interval. The Token of each `PUBLISH` is the publish sequence number for that subscription. It starts at `0` when the subscription is created, increases by one for each `PUBLISH`, and wraps from `255` to `0`. The subscriber can count gaps in the sequence to measure lost updates.
+While the subscription lasts, the publisher sends a `PUBLISH` on the topic about once per granted interval. The Token of each `PUBLISH` is the publish sequence number for that subscription. It starts at `0` when the subscription is created, increases by one for each `PUBLISH`, and wraps from `255` to `0`. The subscriber can count gaps in the sequence to measure lost updates. A sequence number of `0` that does not follow `255` means the publisher created the subscription again, for example after the lease expired while the two nodes could not reach each other; the subscriber starts counting again and does not count it as a gap.
 
 A subscription ends when:
 

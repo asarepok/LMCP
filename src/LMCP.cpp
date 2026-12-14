@@ -25,7 +25,7 @@ Node::Node(std::uint16_t nodeId, std::uint16_t networkId,
       verifyControl_(verifyControl), verifyContext_(verifyContext),
       authentication_(authentication), identities_(identities), rootPublicKey_(rootPublicKey),
       ownIdentity_(ownIdentity), staticRoutes_(staticRoutes),
-      authoBytes_{}, authoSize_(0), authoPacketId_(0),
+      authoBytes_{}, authoSize_(0), authoPacketId_(0), respondedAt_(0), responderWait_(DEFAULT_RESPONDER_WAIT_MS),
       deliveryHeader_{}, awaitingDelivery_(false), pingPacketId_(0), pingPeerId_(0),
       awaitingPong_(false),
       pendingBytes_{}, pending_(pendingBytes_, sizeof(pendingBytes_)),
@@ -172,6 +172,7 @@ bool Node::beginAuthentication(std::uint16_t peerId, std::uint32_t now, Outgoing
     if (routes_.select(peerId) == nullptr) { lastSendError_ = SendError::NoRoute; return false; }
     expireSessions(now);
     if (slotForAuthentication(peerId) == nullptr) { lastSendError_ = SendError::Busy; return false; }
+    endStaleResponse(0, now);
     AuthA message{};
     std::uint8_t body[AUTHA_BODY_SIZE]{};
     if (!authentication_->start(peerId, message)) {
@@ -195,6 +196,20 @@ bool Node::retryAuthenticationFinish(OutgoingPacket& output) const {
     std::memcpy(output.bytes, authoBytes_, authoSize_);
     output.size = authoSize_;
     return true;
+}
+
+void Node::setResponderWait(std::uint32_t milliseconds) {
+    responderWait_ = milliseconds;
+}
+
+// A responder whose AUTHREP was lost would otherwise wait for an AUTHO forever,
+// refusing every later AUTHA. The initiator sends a new AUTHA only after giving
+// up on its earlier attempt, so that attempt can no longer finish. See §4.2.
+void Node::endStaleResponse(std::uint16_t newPeerId, std::uint32_t now) {
+    std::uint16_t peer = 0;
+    if (authentication_ == nullptr || !authentication_->respondingTo(peer)) return;
+    if (peer == newPeerId || static_cast<std::int32_t>(now - (respondedAt_ + responderWait_)) >= 0)
+        authentication_->cancel();
 }
 
 void Node::cancelAuthentication() {
@@ -534,6 +549,7 @@ ReceiveOutcome Node::receive(const std::uint8_t* packet, std::size_t packetSize,
                 AuthA request{};
                 AuthRep reply{};
                 std::uint8_t body[AUTHREP_BODY_SIZE]{};
+                endStaleResponse(header.sourceId, now);
                 if (!readAuthA(packet + HEADER_SIZE, packetSize - HEADER_SIZE, request) ||
                     !authentication_->respond(header.sourceId, request, reply) ||
                     !writeAuthRep(reply, body, sizeof(body)) ||
@@ -541,6 +557,7 @@ ReceiveOutcome Node::receive(const std::uint8_t* packet, std::size_t packetSize,
                     outcome.check = ProcessResult::SecurityFailed;
                     return outcome;
                 }
+                respondedAt_ = now;
             } else if (authType == MessageType::AUTHREP) {
                 AuthRep reply{};
                 AuthO finish{};

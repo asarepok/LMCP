@@ -3,11 +3,12 @@
 // ground (4), the ground station being an administrator. The ground node's
 // USB lines (AppLink) are on a pseudo-terminal whose path is printed:
 //
-//   lmcp_mesh_fixture [--fail-relay2 START,END] [--seed N]
+//   lmcp_mesh_fixture [--fail-relay2 START,END] [--seed N] [--trace]
 //   lmcp app --port /dev/ttys012
 //
 // Each link has its own signal and packet loss. --fail-relay2 switches relay2
-// off from START to END seconds, so the network must recover.
+// off from START to END seconds, so the network must recover. --trace prints
+// every transmission and which nodes received it on standard error.
 #include "AppLink.h"
 #include "Stack.h"
 #include "internal/monocypher/monocypher-ed25519.h"
@@ -71,6 +72,18 @@ struct Board : LMCP::Platform {
     std::uint32_t timeOnAir(std::size_t size) override { return loraTimeOnAir(size); }
 };
 
+bool trace = false;
+
+const char* typeName(std::uint8_t type) {
+    static const char* const names[] = {"?", "DATA", "DATAI", "AUTHA", "AUTHREP", "AUTHO", "RREQ", "RREP",
+                                        "?", "ACK", "HACK", "MODI", "SRC", "PING", "PONG"};
+    return type < sizeof(names) / sizeof(names[0]) ? names[type] : "?";
+}
+
+unsigned field(const std::vector<std::uint8_t>& p, std::size_t at) {
+    return p.size() >= at + 2 ? (p[at] << 8) | p[at + 1] : 0;
+}
+
 struct InFlight {
     unsigned from;
     std::uint32_t arrives;
@@ -131,11 +144,12 @@ int main(int argc, char** argv) {
     unsigned seed = 7;
     double failStart = -1, failEnd = -1;
     for (int i = 1; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--seed") == 0 && i + 1 < argc) seed = static_cast<unsigned>(std::atoi(argv[++i]));
+        if (std::strcmp(argv[i], "--trace") == 0) trace = true;
+        else if (std::strcmp(argv[i], "--seed") == 0 && i + 1 < argc) seed = static_cast<unsigned>(std::atoi(argv[++i]));
         else if (std::strcmp(argv[i], "--fail-relay2") == 0 && i + 1 < argc &&
                  std::sscanf(argv[++i], "%lf,%lf", &failStart, &failEnd) == 2) {}
         else {
-            std::fprintf(stderr, "usage: %s [--fail-relay2 START,END] [--seed N]\n", argv[0]);
+            std::fprintf(stderr, "usage: %s [--fail-relay2 START,END] [--seed N] [--trace]\n", argv[0]);
             return 2;
         }
     }
@@ -248,17 +262,29 @@ int main(int argc, char** argv) {
                 ++it;
             }
         }
-        for (const InFlight& packet : arrived)
+        for (const InFlight& packet : arrived) {
+            std::string heard;
             for (unsigned to = 0; to < NODES; ++to) {
                 if (!mesh.inRange(packet.from, to) || mesh.off[to]) continue;
                 const Link& l = mesh.links[packet.from][to];
-                if (chance(mesh.random) < l.loss) continue;
+                if (chance(mesh.random) < l.loss) {
+                    heard += std::string(" -") + NAMES[to];
+                    continue;
+                }
+                heard += std::string(" +") + NAMES[to];
                 const double rssi = l.rssi + fading(mesh.random);
                 const double snr = l.snr + fading(mesh.random);
                 stacks[to]->receive(packet.bytes.data(), packet.bytes.size(),
                                     static_cast<std::int16_t>(std::lround(rssi)),
                                     static_cast<std::int8_t>(std::lround(snr * 4)));
             }
+            if (trace && packet.bytes.size() >= 15) {
+                const auto& b = packet.bytes;
+                std::fprintf(stderr, "%8.3f %-6s %-7s src=%u dst=%u next=%u id=%u len=%zu%s\n",
+                             now / 1000.0, NAMES[packet.from], typeName(b[1]), field(b, 4), field(b, 6),
+                             field(b, 8), field(b, 13), b.size(), heard.c_str());
+            }
+        }
         for (unsigned i = 0; i < NODES; ++i)
             if (!mesh.off[i]) stacks[i]->poll();
         std::this_thread::sleep_for(std::chrono::milliseconds(5));

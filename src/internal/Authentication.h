@@ -35,6 +35,9 @@ public:
                           const std::uint8_t* packet, std::size_t packetSize);
     // Return the identical AUTHO for a retry after its confirmation ACK was lost.
     bool retryFinish(AuthO& message) const;
+    // True while this node answered an AUTHA and waits for the AUTHO; peerId is the
+    // node that started. The caller decides when to give up and calls cancel().
+    bool respondingTo(std::uint16_t& peerId) const;
     // Stop a pending attempt after its caller-selected retry timeout.
     // The caller reports the failure to the application. An active session is unchanged.
     void cancel();

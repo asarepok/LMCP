@@ -437,9 +437,13 @@ void Messenger::handlePublish(std::uint16_t from, const AppMessage& message, std
         return;
     }
     // Publishes are numbered from 0 for each subscription; gaps are lost updates.
+    // An unexpected 0 means the publisher created the subscription again, for
+    // example after its lease ran out during an outage: a new count, not a gap.
+    // See §8.4.
     const std::uint8_t expected = entry->hasSequence ?
         static_cast<std::uint8_t>(entry->lastSequence + 1) : 0;
-    entry->lost += static_cast<std::uint8_t>(message.token - expected);
+    if (message.token != 0 || expected == 0)
+        entry->lost += static_cast<std::uint8_t>(message.token - expected);
     entry->lastSequence = message.token;
     entry->hasSequence = true;
     ++entry->received;
