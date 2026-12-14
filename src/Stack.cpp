@@ -367,6 +367,12 @@ bool Stack::messengerTransmit(void* context, const OutgoingPacket& packet) {
 
 void Stack::messengerEvent(void* context, const MessageEvent& event) {
     auto& stack = *static_cast<Stack*>(context);
+    // No answer over an existing session: the peer may have lost it, for
+    // example by restarting, so authenticate again. See §4.3.1.
+    if ((event.type == MessageEventType::RequestTimedOut ||
+         event.type == MessageEventType::SubscriptionTimedOut) &&
+        stack.core_ != nullptr && stack.core_->node.sessionWith(event.peer) != nullptr)
+        stack.reconnect(event.peer, true);
     if (stack.events_ == nullptr) return;
     StackEvent out{};
     out.type = StackEventType::Message;
@@ -518,7 +524,7 @@ Stack::Link* Stack::link(std::uint16_t peer, bool create) {
         if (!entry.active && free == nullptr) free = &entry;
     }
     if (!create || free == nullptr) return nullptr;
-    *free = {peer, LinkState::Idle, 0, 0, false, true};
+    *free = {peer, LinkState::Idle, 0, 0, 0, false, true};
     return free;
 }
 
@@ -653,13 +659,13 @@ void Stack::runChecks(std::uint32_t now) {
         core_->node.abandonDeliveryWait();
         const std::uint16_t peer = delivery_.peer;
         finish(delivery_, StackEventType::Delivery, CheckResult::NoAnswer, SendError::None, now);
-        reconnect(peer);
+        reconnect(peer, true);
     }
     if (ping_.active && ping_.sent && timeReached(now, ping_.deadline)) {
         core_->node.abandonPingWait();
         const std::uint16_t peer = ping_.peer;
         finish(ping_, StackEventType::Pong, CheckResult::NoAnswer, SendError::None, now);
-        reconnect(peer);
+        reconnect(peer, true);
     }
 }
 
@@ -678,8 +684,12 @@ void Stack::noteActivity(std::uint16_t peer, std::uint32_t now) {
     *slot = {peer, now, 0, true};
 }
 
-void Stack::reconnect(std::uint16_t peer) {
+void Stack::reconnect(std::uint16_t peer, bool unanswered) {
     if (link(peer, false) != nullptr) return;  // already connecting
+    // A peer that lost its session drops our packets without a hop
+    // acknowledgement, so the relay before it may have removed its route.
+    // Finding the route again repairs the route on every relay. See §6.4.
+    if (unanswered) core_->node.routes().remove(peer, RouteType::Dynamic);
     Link* entry = link(peer, true);
     if (entry != nullptr) entry->renewing = core_->node.sessionWith(peer) != nullptr;
 }
@@ -704,7 +714,7 @@ void Stack::runSessions(std::uint32_t now) {
         if (!entry.active || !entry.started) continue;
         if (entry.missedRenewal) {
             entry.missedRenewal = false;
-            reconnect(entry.peer);
+            reconnect(entry.peer, true);
         } else if (!entry.awaitingResponse && timeReached(now, entry.renewAt) && !ready(entry.peer)) {
             reconnect(entry.peer);
         }
@@ -804,7 +814,7 @@ void Stack::runLinks(std::uint32_t now) {
                 node.retryAuthenticationFinish(retry)) {
                 // The ACK for AUTHO was lost; send the same AUTHO. See §4.3.1.
                 enqueue(retry, 0);
-                ++authenticationAttempt_;
+                entry.authenticationAttempts = ++authenticationAttempt_;
                 authenticationDeadline_ = now + settings_.authenticationWait;
                 continue;
             }
@@ -814,6 +824,13 @@ void Stack::runLinks(std::uint32_t now) {
                 fail(peer, SendError::AuthenticationFailed);
                 continue;
             }
+            if (!sentAutho_) {
+                // No AUTHREP: the peer may have no route back to this node, for
+                // example after relays dropped it. A new route discovery
+                // rebuilds the route at every node on the path. See §6.3.
+                node.routes().remove(peer, RouteType::Dynamic);
+                continue;
+            }
         }
         OutgoingPacket start{};
         if (!node.beginAuthentication(peer, now, start)) {
@@ -821,7 +838,7 @@ void Stack::runLinks(std::uint32_t now) {
             continue;
         }
         enqueue(start, 0);
-        authenticationAttempt_ = entry.state == LinkState::Authenticating ? authenticationAttempt_ + 1 : 1;
+        authenticationAttempt_ = ++entry.authenticationAttempts;
         entry.state = LinkState::Authenticating;
         authenticatingPeer_ = peer;
         sentAutho_ = false;

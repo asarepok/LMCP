@@ -1012,6 +1012,31 @@ void test_subscription_survives_a_lost_session() {
     TEST_ASSERT_NULL(mesh.lastMessage(2, LMCP::MessageEventType::SubscriptionEnded));
 }
 
+void test_unanswered_request_reconnects() {
+    Mesh mesh;
+    mesh.begin();
+    TEST_ASSERT_TRUE(mesh.drone.offer("battery", answerBattery, nullptr, nullptr));
+    TEST_ASSERT_TRUE(mesh.ground.request(1, "battery", nullptr, 0));
+    mesh.run(15000);
+    TEST_ASSERT_NOT_NULL(mesh.lastMessage(2, LMCP::MessageEventType::Response));
+
+    // The drone loses its session, as after a restart. The next request goes
+    // over the ground station's old session and gets no answer, so the ground
+    // station authenticates again; the request after that is answered.
+    mesh.drone.node()->sessionWith(3)->clear();
+    const std::size_t answers = mesh.events[2].size();
+    TEST_ASSERT_TRUE(mesh.ground.request(1, "battery", nullptr, 0));
+    mesh.run(30000);
+    TEST_ASSERT_NOT_NULL(mesh.lastMessage(2, LMCP::MessageEventType::RequestTimedOut));
+    TEST_ASSERT_TRUE(mesh.ground.request(1, "battery", nullptr, 0));
+    mesh.run(15000);
+    bool answered = false;
+    for (std::size_t i = answers; i < mesh.events[2].size(); ++i)
+        answered |= mesh.events[2][i].type == LMCP::StackEventType::Message &&
+                    mesh.events[2][i].messageType == LMCP::MessageEventType::Response;
+    TEST_ASSERT_TRUE(answered);
+}
+
 void test_rejects_bad_destinations() {
     Mesh mesh;
     mesh.begin();
@@ -1046,6 +1071,7 @@ int main() {
     RUN_TEST(test_without_saved_position_node_waits_after_restart);
     RUN_TEST(test_failed_packet_position_save_sends_nothing);
     RUN_TEST(test_failed_sequence_save_sends_no_route_request);
+    RUN_TEST(test_unanswered_request_reconnects);
     RUN_TEST(test_rejects_bad_destinations);
     RUN_TEST(test_broadcast_identity_reaches_the_node_through_a_relay);
     RUN_TEST(test_identity_update_ends_sessions_on_both_sides);

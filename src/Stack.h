@@ -299,6 +299,7 @@ private:
         std::uint16_t peer;
         LinkState state;
         std::uint8_t attempts;
+        std::uint8_t authenticationAttempts;  // kept while the route is found again
         std::uint32_t deadline;
         // Replacing a session that still works: it stays in use meanwhile.
         bool renewing;
@@ -395,7 +396,7 @@ private:
     void noteActivity(std::uint16_t peer, std::uint32_t now);
     // Authenticates again with peer, keeping a working session until the new
     // one is confirmed, or finds a route and a session if there is none.
-    void reconnect(std::uint16_t peer);
+    void reconnect(std::uint16_t peer, bool unanswered = false);
     void runHopWait(std::uint32_t now);
     void runQueue(std::uint32_t now);
     bool sendNow(const OutgoingPacket& packet, std::uint32_t now);
