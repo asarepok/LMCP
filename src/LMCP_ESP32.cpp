@@ -36,7 +36,7 @@ LMCP_ESP32::LMCP_ESP32(PhysicalLayer& radio, Stream& console)
     : radio_(radio), console_(console), board_(), preferences_(), random_(), provisioner_(board_),
       stack_(board_), appLink_(stack_, &LMCP_ESP32::appLineThunk, this), storageOpen_(false), started_(false), failed_(false),
       ledPin_(LMCP_NO_LED), ledDriven_(false), ledLit_(false), line_{}, lineLength_(0), lineTooLong_(false),
-      onData_(), topics_{}, requests_{}, subscriptions_{} {
+      debug_(false), onData_(), topics_{}, requests_{}, subscriptions_{} {
     board_.owner = this;
     provisioner_.onRecord(&LMCP_ESP32::recordThunk, this);
 }
@@ -81,6 +81,7 @@ bool LMCP_ESP32::Board::save(const char* key, const std::uint8_t* data, std::siz
 }
 
 bool LMCP_ESP32::Board::transmit(const std::uint8_t* packet, std::size_t size) {
+    if (owner->debug_) owner->tracePacket(nullptr, packet, size, false, 0, 0);
     const int16_t state = owner->radio_.transmit(packet, size);
     owner->startListening();
     return state == RADIOLIB_ERR_NONE;
@@ -195,6 +196,11 @@ void LMCP_ESP32::readConsole() {
         }
         if (empty) continue;
         char reply[160];
+        if (std::strcmp(line_, "LMCP DEBUG ON") == 0 || std::strcmp(line_, "LMCP DEBUG OFF") == 0) {
+            debug_ = line_[12] == 'N';
+            say(true, "LMCP: debug mode %s", debug_ ? "on" : "off");
+            continue;
+        }
         if (appLink_.handle(line_)) continue;
         if (provisioner_.handle(line_, reply, sizeof(reply)) != 0) say(true, "%s", reply);
     }
@@ -306,6 +312,41 @@ std::uint16_t LMCP_ESP32::idOf(const char* nodeName) const { return stack_.idOf(
 const char* LMCP_ESP32::nameOf(std::uint16_t id) const { return stack_.nameOf(id); }
 LMCP::Stack& LMCP_ESP32::stack() { return stack_; }
 
+void LMCP_ESP32::debug(bool on) { debug_ = on; }
+
+const char* LMCP_ESP32::label(std::uint16_t id, char (&buffer)[8]) const {
+    if (id == 0xffff) return "everyone";
+    const char* known = stack_.nameOf(id);
+    if (known != nullptr) return known;
+    std::snprintf(buffer, sizeof(buffer), "0x%04x", id);
+    return buffer;
+}
+
+// One line per packet in debug mode. The common header is readable by every
+// node (architecture.md §5); the body is not printed.
+void LMCP_ESP32::tracePacket(const char* verb, const std::uint8_t* packet, std::size_t size,
+                             bool heard, float rssi, float snr) {
+    static const char* const TYPES[] = {"?", "DATA", "DATAI", "AUTHA", "AUTHREP", "AUTHO", "RREQ", "RREP",
+                                        "?", "ACK", "HACK", "MODI", "SRC", "PING", "PONG"};
+    if (size < 15) return;
+    const auto field = [packet](std::size_t at) {
+        return static_cast<std::uint16_t>((packet[at] << 8) | packet[at + 1]);
+    };
+    const std::uint16_t source = field(4), destination = field(6), nextHop = field(8), sender = field(10);
+    const std::uint16_t own = stack_.nodeId();
+    const char* type = packet[1] < sizeof(TYPES) / sizeof(TYPES[0]) ? TYPES[packet[1]] : "?";
+    char a[8], b[8], c[8];
+    if (heard) {
+        // Packets meant for another neighbour are only overheard: not shown.
+        if (nextHop != own && nextHop != 0xffff) return;
+        say(false, "LMCP: heard   %-7s %s -> %s  from %s  %.0f dBm  %+.1f dB", type, label(source, a),
+            label(destination, b), label(sender, c), rssi, snr);
+    } else {
+        say(false, "LMCP: %s %-7s %s -> %s  to %s", verb != nullptr ? verb : source == own ? "sent   " : "forward",
+            type, label(source, a), label(destination, b), label(nextHop, c));
+    }
+}
+
 void LMCP_ESP32::handleRadio() {
     if (!radioEvent) return;
     radioEvent = false;
@@ -323,6 +364,7 @@ void LMCP_ESP32::handleRadio() {
     const float snr = radio_.getSNR() * 4;
     startListening();
     if (state != RADIOLIB_ERR_NONE) return;
+    if (debug_) tracePacket("heard", packet, length, true, rssi, snr / 4);
     stack_.receive(packet, length, static_cast<std::int16_t>(rssi < -32768 ? -32768 : rssi > 32767 ? 32767 : rssi),
                    static_cast<std::int8_t>(snr < -127 ? -127 : snr > 127 ? 127 : snr));
 }

@@ -40,6 +40,11 @@ void setup() {
   // board chosen, the LED may stay on. For another LED, give its pin, for
   // example lmcp.statusLed(8).
   lmcp.statusLed();
+  // Debug mode prints every packet this node hears, sends or forwards, for
+  // example to watch a relay at work. You can also type LMCP DEBUG ON (or OFF)
+  // in the Serial Monitor without uploading again. Leave it off on the node
+  // that runs lmcp app.
+  // lmcp.debug();
   SPI.begin(PIN_SCK, PIN_MISO, PIN_MOSI, PIN_NSS);
 
   // Every node must use the same frequency, bandwidth, spreading factor and

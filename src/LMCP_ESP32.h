@@ -160,6 +160,13 @@ public:
     // A node's name from its ID, or nullptr when this board does not know it.
     const char* nameOf(std::uint16_t id) const;
 
+    // Debug mode: print a line on the console for every packet this node
+    // hears, sends or forwards: its type, who sent it and who it is for, the
+    // neighbour it came from or goes to, and the signal it arrived with. Only
+    // header fields are printed, never message contents or keys. Typing
+    // "LMCP DEBUG ON" or "LMCP DEBUG OFF" in the Serial Monitor does the same.
+    void debug(bool on = true);
+
     // Bench tests with every node in one room: never hear this node directly.
     bool ignore(const char* nodeName);
     bool ignore(std::uint16_t id);
@@ -247,6 +254,7 @@ private:
     char line_[LMCP::Provisioner::MAX_LINE];
     std::size_t lineLength_;
     bool lineTooLong_;
+    bool debug_;
     LMCP_DataHandler onData_;
     LMCP_DeliveryHandler onDelivery_;
     LMCP_PongHandler onPong_;
@@ -267,6 +275,9 @@ private:
     void report(const char* text, std::uint16_t peer = 0);
     void startListening();
     void handleRadio();
+    void tracePacket(const char* verb, const std::uint8_t* packet, std::size_t size,
+                     bool heard, float rssi, float snr);
+    const char* label(std::uint16_t id, char (&buffer)[8]) const;
     void handleEvent(const LMCP::StackEvent& event);
     void handleMessage(const LMCP::MessageEvent& message);
     static void radioInterrupt();
