@@ -385,6 +385,70 @@ class ControllerTest(unittest.TestCase):
         self.assertEqual([(m.peer, m.text) for m in received], [(3, "Akwaaba, ɛte sɛn?")])
         self.assertIn(message, changes)
 
+    def test_events_before_attaching_are_ignored(self):
+        self.ctl.handle("LMCP PUBLISH from=3 topic=1558 seq=4 lost=0 data=00")
+        self.ctl.handle("LMCP PONG from=3 result=ok ms=300")
+        self.assertIsNone(self.ctl.network)
+        self.attach()
+        self.assertTrue(self.ctl.attached)
+
+    def test_board_restart_attaches_again(self):
+        self.attach()
+        self.ctl.poll()
+        self.answer_all()
+        self.ctl.handle(f"LMCP PUBLISH from=3 topic=1558 seq=0 lost=0 data={report_bytes().hex()}")
+        network = self.ctl.network
+        self.sent.clear()
+        self.ctl.handle("LMCP: ready as ground (node 0x0004, network 0x0d0e)")
+        self.assertFalse(self.ctl.attached)
+        self.ctl.poll()
+        self.assertEqual(self.sent, ["LMCP ATTACH"])
+        self.ctl.handle("LMCP ATTACHED v1 node=4 net=0d0e")
+        self.assertIs(self.ctl.network, network)       # measurements kept
+        self.ctl.handle("LMCP NAME id=1 name=drone")
+        self.ctl.handle("LMCP NAME id=3 name=relay2")
+        self.ctl.handle("LMCP NAME id=4 name=ground")
+        self.ctl.handle("LMCP OK")
+        self.sent.clear()
+        self.ctl.poll()
+        self.assertEqual(len([s for s in self.sent if s.startswith("LMCP SUBSCRIBE")]), 2)
+
+    def test_lost_pong_does_not_stop_pings(self):
+        self.attach()
+        self.ctl.poll()
+        self.answer_all()
+        self.clock.now += 61
+        self.sent.clear()
+        self.ctl.poll()
+        self.assertTrue(any(s.startswith("LMCP PING") for s in self.sent))
+
+    def test_send_errors(self):
+        self.attach()
+        busy = self.ctl.say(1, "one")
+        self.ctl.poll()
+        while self.ctl._pending and self.ctl._pending[0][0] != "send":
+            self.ctl.handle("LMCP OK")
+        self.ctl.handle("LMCP ERROR busy")
+        self.assertEqual(busy.state, "queued")
+        self.sent.clear()
+        self.ctl.poll()
+        self.assertFalse(any(s.startswith("LMCP SEND") for s in self.sent))   # waits before trying again
+        self.clock.now += 3
+        self.ctl.poll()
+        self.assertTrue(any(s.startswith("LMCP SEND") for s in self.sent))
+        while self.ctl._pending and self.ctl._pending[0][0] != "send":
+            self.ctl.handle("LMCP OK")
+        self.ctl.handle("LMCP ERROR format")
+        self.assertEqual(busy.state, "failed")
+        # A DELIVERY line that never comes: delivery is unknown, and chat goes on.
+        later = self.ctl.say(1, "two")
+        self.ctl.poll()
+        self.answer_all()
+        self.clock.now += 121
+        self.ctl.poll()
+        self.assertEqual(later.state, "unconfirmed")
+        self.assertIsNone(self.ctl._sending)
+
     def test_not_started(self):
         self.attach()
         self.ctl.poll()

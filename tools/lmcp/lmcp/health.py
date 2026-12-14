@@ -277,7 +277,8 @@ class Network:
         """A health PUBLISH arrived; lost_total is the subscription's lost count so far."""
         now = self.clock() if now is None else now
         state = self.node(node)
-        # The node's count starts again with each new subscription.
+        # The node counts again from 0 for each new subscription; the
+        # controller resets lost_updates when one starts.
         new_lost = lost_total - state.lost_updates if lost_total >= state.lost_updates else lost_total
         state.lost_updates = lost_total
         state.received_updates += 1

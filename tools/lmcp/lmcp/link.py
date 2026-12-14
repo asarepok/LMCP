@@ -63,6 +63,8 @@ class ChatMessage:
     text: str
     outgoing: bool
     state: str = "queued"     # queued, sending, delivered, unconfirmed, failed; "received" for incoming
+    sent_at: float = 0.0      # when the SEND line went to the node
+    retry_at: float = 0.0     # a busy node: send again after this
 
 
 @dataclass
@@ -95,6 +97,10 @@ class Log:
         self.file.close()
 
 
+PING_TIMEOUT = 60.0     # s: a PONG line this late was lost; ping the next node
+SEND_TIMEOUT = 120.0    # s: a DELIVERY line this late was lost; delivery is unknown
+
+
 class Controller:
     """Drives the node and keeps the Network view up to date. Call poll() often."""
 
@@ -115,6 +121,7 @@ class Controller:
         self.log = log
         self._pending = []            # commands sent, waiting for OK or ERROR: (kind, node)
         self._ping = None             # node being pinged
+        self._ping_since = 0.0
         self._ping_next = 0.0
         self._ping_turn = 0
         self._health_next = 0.0
@@ -147,19 +154,29 @@ class Controller:
     # Lines from the node.
     def handle(self, line):
         now = self.clock()
+        if line.startswith("LMCP: ready as") and self.attached:
+            self._restarted(now)
+            return
         words = line.split()
         if len(words) < 2 or words[0] != "LMCP":
             return
         kind = words[1]
+        # Until ATTACHED there is no network view. Lines from an earlier run
+        # of the app can still arrive first.
+        if self.network is None and kind != "ATTACHED":
+            return
         f = fields(line)
         try:
             if kind == "ATTACHED":
                 self.attached = True
                 self.problem = None
-                self.node_id = int(f["node"])
+                node_id = int(f["node"])
                 self.network_id = int(f["net"], 16)
-                self.network = Network(self.node_id, self.names, self.sf, self.interval, self.clock)
-                self.network.event("connected to the node on this computer")
+                # Attaching again to the same node keeps what was measured.
+                if self.network is None or node_id != self.node_id:
+                    self.node_id = node_id
+                    self.network = Network(self.node_id, self.names, self.sf, self.interval, self.clock)
+                    self.network.event("connected to the node on this computer")
                 self.send_line("LMCP NAMES?")
                 self._pending.append(("names", 0))
             elif kind == "NAME":
@@ -177,6 +194,7 @@ class Controller:
             elif kind == "SUBSCRIBED" and int(f["topic"], 16) == HEALTH_ID:
                 node = int(f["from"])
                 self.subscriptions.setdefault(node, Subscription(node)).state = "active"
+                self.network.node(node).lost_updates = 0   # the node counts again from 0
             elif kind in ("ENDED", "REFUSED") and int(f["topic"], 16) == HEALTH_ID:
                 node = int(f["from"])
                 sub = self.subscriptions.setdefault(node, Subscription(node))
@@ -227,6 +245,20 @@ class Controller:
             sub.state = "ended"
             sub.retry_at = now
 
+    def _restarted(self, now):
+        """The board restarted: it forgot this app, its sessions and subscriptions."""
+        self.attached = False
+        self._attach_next = now
+        self._pending.clear()
+        self._ping = None
+        for sub in self.subscriptions.values():
+            sub.state = "new"
+        if self._sending is not None:
+            self._sending.state = "queued"
+            self._sending = None
+        if self.network is not None:
+            self.network.event("the node on this computer restarted")
+
     def _answer(self, ok, reason):
         if not self._pending:
             return
@@ -246,8 +278,14 @@ class Controller:
             self._ping = None
         elif kind == "send":
             if not ok and self._sending is not None:
-                self._sending.state = "queued"   # busy: try again shortly
+                message = self._sending
                 self._sending = None
+                if reason == "busy":
+                    message.state = "queued"   # try again shortly
+                    message.retry_at = self.clock() + 2.0
+                else:
+                    message.state = "failed"
+                self._notify(message)
         if not ok and reason == "not-started":
             self.problem = "the node is not running (is its radio connected?)"
 
@@ -307,20 +345,29 @@ class Controller:
                 sub.asked = now
                 self._command(f"LMCP SUBSCRIBE to={node} topic={HEALTH_TOPIC} "
                               f"every={int(self.interval * 1000)} lease={lease}", "subscribe", node)
+        # Answers that never came: a line was lost, or the board gave up writing it.
+        if self._ping is not None and now - self._ping_since > PING_TIMEOUT:
+            self._ping = None
+        if self._sending is not None and now - self._sending.sent_at > SEND_TIMEOUT:
+            self._sending.state = "unconfirmed"
+            self._notify(self._sending)
+            self._sending = None
         # One ping at a time, each node in turn.
         others = sorted(self.subscriptions)
         if others and self._ping is None and now >= self._ping_next:
             node = others[self._ping_turn % len(others)]
             self._ping_turn += 1
             self._ping = node
+            self._ping_since = now
             # Each node every three intervals: pings cost airtime on every hop.
             self._ping_next = now + max(2.0, 3 * self.interval / len(others))
             self._command(f"LMCP PING to={node}", "ping", node)
         # Chat: one message at a time.
         if self._sending is None:
             for message in self.chat:
-                if message.outgoing and message.state == "queued":
+                if message.outgoing and message.state == "queued" and now >= message.retry_at:
                     message.state = "sending"
+                    message.sent_at = now
                     self._sending = message
                     data = bytes([CHAT]) + message.text.encode("utf-8")
                     self._command(f"LMCP SEND to={message.peer} data={data.hex()}", "send", message.peer)

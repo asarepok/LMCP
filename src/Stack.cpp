@@ -686,12 +686,13 @@ void Stack::noteActivity(std::uint16_t peer, std::uint32_t now) {
 
 void Stack::reconnect(std::uint16_t peer, bool unanswered) {
     if (link(peer, false) != nullptr) return;  // already connecting
+    Link* entry = link(peer, true);
+    if (entry == nullptr) return;  // no free link: the next send connects
+    entry->renewing = core_->node.sessionWith(peer) != nullptr;
     // A peer that lost its session drops our packets without a hop
     // acknowledgement, so the relay before it may have removed its route.
     // Finding the route again repairs the route on every relay. See §6.4.
     if (unanswered) core_->node.routes().remove(peer, RouteType::Dynamic);
-    Link* entry = link(peer, true);
-    if (entry != nullptr) entry->renewing = core_->node.sessionWith(peer) != nullptr;
 }
 
 void Stack::runSessions(std::uint32_t now) {
@@ -786,6 +787,12 @@ void Stack::runLinks(std::uint32_t now) {
         if (entry.renewing && node.sessionWith(peer) == nullptr) entry.renewing = false;
         if (!entry.renewing && ready(peer)) { connected(peer); continue; }
         if (node.routes().select(peer) == nullptr) {
+            // The route went away during an authentication: that attempt
+            // cannot finish, so start it again once the route is found.
+            if (authenticatingPeer_ == peer) {
+                node.cancelAuthentication();
+                authenticatingPeer_ = 0;
+            }
             // Find a route. See §6.2.
             if (entry.state == LinkState::Discovering && !timeReached(now, entry.deadline)) continue;
             if (entry.state == LinkState::Discovering && entry.attempts >= settings_.routeAttempts) {
@@ -824,10 +831,11 @@ void Stack::runLinks(std::uint32_t now) {
                 fail(peer, SendError::AuthenticationFailed);
                 continue;
             }
-            if (!sentAutho_) {
+            if (!sentAutho_ && !entry.renewing) {
                 // No AUTHREP: the peer may have no route back to this node, for
                 // example after relays dropped it. A new route discovery
-                // rebuilds the route at every node on the path. See §6.3.
+                // rebuilds the route at every node on the path. See §6.3. A
+                // renewal keeps its route: the old session still works over it.
                 node.routes().remove(peer, RouteType::Dynamic);
                 continue;
             }

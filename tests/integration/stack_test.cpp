@@ -969,6 +969,28 @@ void test_sessions_in_use_are_renewed_before_they_expire() {
     TEST_ASSERT_TRUE(static_cast<std::int32_t>(expiry - mesh.air.clock) > 10000);
 }
 
+void test_renewal_with_a_lost_reply_keeps_the_route() {
+    Mesh mesh(shortSessions());
+    mesh.begin();
+    std::uint8_t altitude = 0;
+    TEST_ASSERT_TRUE(mesh.drone.offer("telemetry", nullptr, publishAltitude, &altitude));
+    TEST_ASSERT_TRUE(mesh.ground.subscribe(1, "telemetry", 2000, 20000));
+    mesh.run(15000);
+    TEST_ASSERT_NOT_NULL(mesh.lastMessage(2, LMCP::MessageEventType::SubscriptionStarted));
+    // The next AUTHREP, the one answering a renewal, is lost. The old session
+    // still works, so the route stays and updates keep arriving.
+    mesh.air.dropType = static_cast<std::uint8_t>(LMCP::MessageType::AUTHREP);
+    mesh.air.dropCount = 1;
+    for (std::uint32_t t = 0; t < 60000; t += 100) {
+        mesh.run(100);
+        TEST_ASSERT_NOT_NULL(mesh.ground.node()->routes().select(1));
+    }
+    TEST_ASSERT_EQUAL_UINT(0, mesh.air.dropCount);
+    const std::uint32_t gap = mesh.longestGap(2, 30000);
+    TEST_ASSERT_LESS_OR_EQUAL_UINT32(4000, gap);
+    TEST_ASSERT_EQUAL_UINT(0, mesh.count(2, LMCP::StackEventType::SendFailed));
+}
+
 void test_idle_sessions_are_left_to_expire() {
     Mesh mesh(shortSessions());
     mesh.begin();
@@ -1079,6 +1101,7 @@ int main() {
     RUN_TEST(test_confirmed_send_and_ping_to_unreachable_peer_fail);
     RUN_TEST(test_ping_reports_round_trip);
     RUN_TEST(test_sessions_in_use_are_renewed_before_they_expire);
+    RUN_TEST(test_renewal_with_a_lost_reply_keeps_the_route);
     RUN_TEST(test_idle_sessions_are_left_to_expire);
     RUN_TEST(test_subscription_survives_a_lost_session);
     RUN_TEST(test_health_reports_reach_an_administrator);

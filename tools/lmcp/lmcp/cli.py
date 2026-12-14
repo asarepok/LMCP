@@ -270,7 +270,10 @@ def list_nodes(args):
     for node in sorted(network.nodes, key=lambda n: n["id"]):
         pending = "" if node.get("delivered", True) else "   (not delivered yet: run lmcp sync)"
         print(f"  {node['name']:<16} {node['id']:>7}  {node['version']:>7}  {describe_roles(node['roles'])}{pending}")
-    print(f"The next board you add becomes node {network.next_node_id()}.")
+    try:
+        print(f"A new node added now gets node ID {network.next_node_id()}.")
+    except StopIteration:
+        print("Every node ID is in use.")
 
 
 def existing_network(name):
