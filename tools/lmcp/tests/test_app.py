@@ -342,6 +342,39 @@ class ControllerTest(unittest.TestCase):
         self.ctl.poll()
         self.assertTrue(any(s.startswith("LMCP SUBSCRIBE to=3") for s in self.sent))
 
+    def test_node_that_is_not_an_admin_stops_asking_for_reports(self):
+        self.attach()
+        self.ctl.poll()
+        self.answer_all()
+        self.ctl.handle("LMCP REFUSED from=1 topic=1558 status=3")
+        self.assertTrue(self.ctl.not_admin)
+        self.assertEqual({s.state for s in self.ctl.subscriptions.values()}, {"refused"})
+        # Neither time nor a node answering a ping asks again.
+        self.ctl.handle("LMCP PONG from=3 result=ok ms=300")
+        self.ctl.handle("LMCP REFUSED from=3 topic=1558 status=3")
+        self.sent.clear()
+        for _ in range(20):
+            self.clock.now += 10
+            self.ctl.poll()
+            self.answer_all()
+        self.assertFalse(any(s.startswith("LMCP SUBSCRIBE") for s in self.sent))
+        self.assertTrue(any(s.startswith("LMCP PING") for s in self.sent))
+        self.assertEqual(sum("not an admin" in e[1] for e in self.ctl.network.events), 1)
+        # After a restart, perhaps with new roles, it asks once more.
+        self.ctl.handle("LMCP: ready as ground (node 0x0004, network 0x0d0e)")
+        self.assertFalse(self.ctl.not_admin)
+
+    def test_busy_refusal_is_asked_again(self):
+        self.attach()
+        self.ctl.poll()
+        self.answer_all()
+        self.ctl.handle("LMCP REFUSED from=3 topic=1558 status=2")
+        self.assertFalse(self.ctl.not_admin)
+        self.sent.clear()
+        self.clock.now += 61
+        self.ctl.poll()
+        self.assertTrue(any(s.startswith("LMCP SUBSCRIBE to=3") for s in self.sent))
+
     def test_node_back_after_an_outage(self):
         self.attach()
         self.ctl.poll()

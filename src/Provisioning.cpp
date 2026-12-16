@@ -188,6 +188,15 @@ std::size_t Provisioner::provision(const char* arguments, char* reply, std::size
         if (std::memcmp(root, root_, sizeof(root)) != 0) return say(reply, capacity, "LMCP ERROR root");
         if (record.nodeId != record_.nodeId || record.networkId != record_.networkId)
             return say(reply, capacity, "LMCP ERROR node");
+        // The running node saves newer records it receives over the radio, so
+        // the saved record, not the one read at start, is the one to beat.
+        std::uint8_t savedBytes[IDENTITY_RECORD_SIZE];
+        std::size_t savedSize = 0;
+        IdentityRecord saved{};
+        if (platform_.load(storage::IDENTITY, savedBytes, sizeof(savedBytes), savedSize) &&
+            savedSize == sizeof(savedBytes) && readIdentityRecord(savedBytes, savedSize, saved) &&
+            saved.nodeId == record_.nodeId && saved.recordVersion > record_.recordVersion)
+            record_ = saved;
         if (record.recordVersion <= record_.recordVersion) return say(reply, capacity, "LMCP ERROR version");
         std::uint8_t bytes[4];
         detail::writeUint32(bytes, lease);
@@ -197,7 +206,13 @@ std::size_t Provisioner::provision(const char* arguments, char* reply, std::size
             return say(reply, capacity, "LMCP ERROR storage");
         record_ = record;
         // A running node applies its new roles at once and tells the others.
-        if (onRecord_ != nullptr) onRecord_(recordContext_, recordBytes, true);
+        // A node that is not running applies the saved record when it starts.
+        const char* reason = onRecord_ != nullptr ? onRecord_(recordContext_, recordBytes, true) : nullptr;
+        if (reason != nullptr && std::strcmp(reason, "not-started") != 0) {
+            char text[48];
+            std::snprintf(text, sizeof(text), "LMCP ERROR %s", reason);
+            return say(reply, capacity, text);
+        }
     } else {
         // The identity record goes last: a board without it is not provisioned,
         // so a failure part way leaves it waiting for another attempt.

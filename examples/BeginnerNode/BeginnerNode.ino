@@ -35,11 +35,15 @@ void setup() {
 
   // The board's LED blinks slowly until provisioned, fast if something is
   // wrong (the reason is in the Serial Monitor), and is off when running.
-  // It is the LED of the board chosen in Tools > Board, so choose your exact
-  // board there (for example "Nologo ESP32C3 Super Mini"): with a different
-  // board chosen, the LED may stay on. For another LED, give its pin, for
-  // example lmcp.statusLed(8).
+  // On a C3 it is the LED of the board chosen in Tools > Board, so choose your
+  // exact board there (for example "Nologo ESP32C3 Super Mini"). Classic ESP32
+  // dev kits usually have a blue LED on GPIO 2, which "ESP32 Dev Module" does
+  // not name, so it is given here. For another LED, give its pin.
+#if CONFIG_IDF_TARGET_ESP32C3
   lmcp.statusLed();
+#else
+  lmcp.statusLed(2);
+#endif
   // Debug mode prints every packet this node hears, sends or forwards, for
   // example to watch a relay at work. You can also type LMCP DEBUG ON (or OFF)
   // in the Serial Monitor without uploading again. Leave it off on the node

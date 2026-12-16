@@ -81,6 +81,7 @@ MessengerSettings defaultMessengerSettings() {
     settings.maximumLease = 3600000;
     settings.minimumInterval = 1000;
     settings.publishDataEvery = 5;
+    settings.renewAfterQuietIntervals = 3;
     return settings;
 }
 
@@ -390,6 +391,7 @@ void Messenger::handleResponse(std::uint16_t from, const AppMessage& message, st
     if (entry == nullptr || !entry->awaitingResponse || entry->pendingToken != message.token) return;
     entry->awaitingResponse = false;
     entry->missedRenewal = false;
+    entry->earlyRenewal = false;
     SubscribeTerms granted{};
     if (status != ResponseStatus::Ok ||
         !readSubscribeTerms(message.content + 1, message.size - 1, granted) ||
@@ -410,6 +412,7 @@ void Messenger::handleResponse(std::uint16_t from, const AppMessage& message, st
     entry->interval = granted.interval;
     entry->lease = granted.lease;
     entry->leaseEnd = now + granted.lease;
+    entry->lastHeard = now;
     // Renew after half the lease, so one lost renewal does not end it. See §8.4.
     entry->renewAt = now + granted.lease / 2;
     if (!entry->started) {
@@ -442,10 +445,20 @@ void Messenger::handlePublish(std::uint16_t from, const AppMessage& message, std
     // See §8.4.
     const std::uint8_t expected = entry->hasSequence ?
         static_cast<std::uint8_t>(entry->lastSequence + 1) : 0;
-    if (message.token != 0 || expected == 0)
-        entry->lost += static_cast<std::uint8_t>(message.token - expected);
-    entry->lastSequence = message.token;
+    const std::uint8_t ahead = static_cast<std::uint8_t>(message.token - expected);
+    if (message.token == 0 && expected != 0) {
+        entry->lastSequence = 0;  // a new count
+    } else if (entry->hasSequence && ahead >= 128) {
+        // Behind the last one: an update delayed by retries, already counted
+        // as lost when the later one arrived. It was not lost after all.
+        if (entry->lost != 0) --entry->lost;
+    } else {
+        entry->lost += ahead;
+        entry->lastSequence = message.token;
+    }
     entry->hasSequence = true;
+    entry->lastHeard = now;
+    entry->nextEarlyRenewal = now;
     ++entry->received;
     if (events_ != nullptr) {
         MessageEvent event{};
@@ -478,7 +491,10 @@ void Messenger::poll(std::uint32_t now) {
         const std::uint16_t peer = entry.peer, topic = entry.topic;
         if (entry.awaitingResponse && reached(now, entry.responseDeadline)) {
             entry.awaitingResponse = false;
-            entry.missedRenewal = entry.started;
+            // Updates and an early renewal lost on a busy channel do not show
+            // a broken session; a reconnect would only add load.
+            entry.missedRenewal = entry.started && !entry.earlyRenewal;
+            entry.earlyRenewal = false;
             if (!entry.started) {
                 entry = SubscriberSubscription{};
                 report(MessageEventType::SubscriptionTimedOut, peer, topic);
@@ -490,6 +506,13 @@ void Messenger::poll(std::uint32_t now) {
             entry = SubscriberSubscription{};
             report(MessageEventType::SubscriptionEnded, peer, topic);
             continue;
+        }
+        const std::uint32_t quiet = settings_.renewAfterQuietIntervals * entry.interval;
+        if (quiet != 0 && !entry.awaitingResponse && reached(now, entry.lastHeard + quiet) &&
+            reached(now, entry.nextEarlyRenewal)) {
+            entry.nextEarlyRenewal = now + (quiet > 2 * settings_.responseWait ? quiet : 2 * settings_.responseWait);
+            entry.earlyRenewal = true;
+            entry.renewAt = now;
         }
         if (!entry.awaitingResponse && reached(now, entry.renewAt)) {
             // Try again later in the lease if this renewal gets no answer.
@@ -509,7 +532,9 @@ void Messenger::poll(std::uint32_t now) {
         entry.nextPublish += entry.interval;
         if (reached(now, entry.nextPublish)) entry.nextPublish = now + entry.interval;
         const OfferedTopic* topic = findTopic(entry.topic);
-        if (topic == nullptr || topic->onPublish == nullptr) {
+        // The subscriber may have lost the role the topic needs since it subscribed.
+        if (topic == nullptr || topic->onPublish == nullptr ||
+            (topic->maySubscribe != nullptr && !topic->maySubscribe(topic->context, entry.subscriber))) {
             entry = PublisherSubscription{};
             continue;
         }

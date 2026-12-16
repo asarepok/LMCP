@@ -11,6 +11,8 @@ constexpr std::size_t KNOWN_ENTRY_SIZE = 5;
 constexpr std::size_t STATIC_ENTRY_SIZE = 10;
 // Processing time allowed on each node, on top of time on air.
 constexpr std::uint32_t PROCESSING_MS = 300;
+// Radio refusals in a row before the packet at the front of the queue is dropped.
+constexpr std::uint8_t MAX_TRANSMIT_FAILURES = 5;
 
 MessageType typeOf(const OutgoingPacket& packet) {
     return static_cast<MessageType>(packet.size > 1 ? packet.bytes[1] : 0);
@@ -36,6 +38,7 @@ StackSettings defaultStackSettings() {
     settings.routeAttempts = 3;
     settings.minimumRouteSnr = -20;  // -5 dB: SF7 with 2.5 dB to spare
     settings.authenticationAttempts = 3;
+    settings.confirmAttempts = 3;
     settings.sessionLifetime = 3600000;
     settings.duplicateRetention = 20000;
     settings.messaging = defaultMessengerSettings();
@@ -89,9 +92,9 @@ Session* StackCore::sessions() { return reinterpret_cast<Session*>(sessionStorag
 Stack::Stack(Platform& platform, const StackSettings& settings)
     : platform_(platform), settings_(settings), core_(nullptr), coreStorage_{},
       events_(nullptr), eventContext_(nullptr), names_{}, nameCount_(0), waiting_{},
-      links_{}, delivery_{}, ping_{}, activity_{}, queue_{}, authenticatingPeer_(0), authenticationAttempt_(0),
+      links_{}, delivery_{}, ping_{}, deliveryPacket_{}, deliveryRepeats_(0), activity_{}, queue_{}, authenticatingPeer_(0), authenticationAttempt_(0),
       authenticationDeadline_(0), sentAutho_(false), awaitingHop_(false), hopAttempt_(0),
-      hopDeadline_(0), hopWaitFor_(0), hopNextHop_(0), channelRetryAt_(0) {}
+      hopDeadline_(0), hopWaitFor_(0), hopNextHop_(0), hopHeard_(false), failedHops_{}, channelRetryAt_(0), transmitFailures_(0) {}
 
 Stack::~Stack() {
     if (core_ != nullptr) core_->~StackCore();
@@ -166,6 +169,7 @@ BeginResult Stack::begin() {
     if (settings_.confirmWait == 0)
         settings_.confirmWait = settings_.hopAttempts * 2u * settings_.hopLimit *
             (largest + platform_.timeOnAir(19) + PROCESSING_MS);
+    if (settings_.confirmAttempts == 0) settings_.confirmAttempts = 1;
     if (settings_.sessionRenewal == 0) settings_.sessionRenewal = settings_.sessionLifetime / 10;
     if (settings_.sessionRenewal >= settings_.sessionLifetime) return BeginResult::InvalidSettings;
     // One packet with its hop retries, across every hop. See §4.3.1.
@@ -371,7 +375,8 @@ void Stack::messengerEvent(void* context, const MessageEvent& event) {
     // example by restarting, so authenticate again. See §4.3.1.
     if ((event.type == MessageEventType::RequestTimedOut ||
          event.type == MessageEventType::SubscriptionTimedOut) &&
-        stack.core_ != nullptr && stack.core_->node.sessionWith(event.peer) != nullptr)
+        stack.core_ != nullptr && stack.core_->node.sessionWith(event.peer) != nullptr &&
+        stack.missedAnswer(event.peer, stack.platform_.now()))
         stack.reconnect(event.peer, true);
     if (stack.events_ == nullptr) return;
     StackEvent out{};
@@ -420,6 +425,13 @@ std::size_t Stack::queuedPackets() const {
     return count;
 }
 
+bool Stack::queuedAuthentication(std::uint16_t peer) const {
+    for (const Queued& item : queue_)
+        if (item.active && typeOf(item.packet) == MessageType::AUTHA &&
+            detail::readUint16(item.packet.bytes + 6) == peer) return true;
+    return false;
+}
+
 // A forward of the same packet is already waiting. See §5.6.2.
 bool Stack::queuedForward(const std::uint8_t* packet, std::size_t size) const {
     if (size < HEADER_SIZE) return false;
@@ -442,12 +454,13 @@ bool Stack::sendNow(const OutgoingPacket& packet, std::uint32_t now) {
         awaitingHop_ = true;
         hopAttempt_ = 1;
         hopNextHop_ = detail::readUint16(packet.bytes + 8);
+        hopHeard_ = false;
         core_->monitor.hopSent(hopNextHop_, now);
         // The next hop's forward is the same size, so wait for that too. See §5.3.3.
         hopWaitFor_ = settings_.hopWait != 0 ? settings_.hopWait
             : 2 * platform_.timeOnAir(packet.size) + platform_.timeOnAir(19) +
               platform_.timeOnAir(MAX_PACKET_SIZE) + PROCESSING_MS;
-        hopDeadline_ = now + hopWaitFor_;
+        hopDeadline_ = now + hopWait();
     }
     return true;
 }
@@ -474,8 +487,25 @@ void Stack::runQueue(std::uint32_t now) {
         channelRetryAt_ = now + 20 + randomBelow(platform_.timeOnAir(MAX_PACKET_SIZE) / 2 + 1);
         return;
     }
-    if (sendNow(next->packet, now)) next->active = false;
-    else channelRetryAt_ = now + 50;
+    if (sendNow(next->packet, now)) {
+        next->active = false;
+        transmitFailures_ = 0;
+        return;
+    }
+    // A packet the radio keeps refusing is dropped, so it cannot hold up the
+    // packets behind it. Its message fails as if the packet was lost.
+    if (++transmitFailures_ >= MAX_TRANSMIT_FAILURES) {
+        next->active = false;
+        transmitFailures_ = 0;
+    }
+    channelRetryAt_ = now + 50;
+}
+
+// Two nodes whose packets collided at a relay would retry at the same moment
+// and collide again, and nodes out of each other's range cannot hear that the
+// channel is busy. A random part of up to one largest packet keeps them apart.
+std::uint32_t Stack::hopWait() {
+    return hopWaitFor_ + randomBelow(platform_.timeOnAir(MAX_PACKET_SIZE) + 1);
 }
 
 void Stack::runHopWait(std::uint32_t now) {
@@ -491,14 +521,18 @@ void Stack::runHopWait(std::uint32_t now) {
             ++hopAttempt_;
             core_->monitor.hopRetransmitted(hopNextHop_, now);
         }
-        hopDeadline_ = now + hopWaitFor_;
+        hopDeadline_ = now + hopWait();
         return;
     }
-    // The next hop is unreachable: drop the packet and its route. See §6.4.
+    // No hop acknowledgement: drop the packet. If the next hop was heard
+    // meanwhile and its last packet got through, this was a collision and
+    // the route stays. Otherwise the next hop is unreachable. See §6.4.
     PacketHeader header{};
     const bool own = core_->node.retryPending(retry) && readHeader(retry.bytes, retry.size, header) &&
                      header.sourceId == core_->record.nodeId;
-    core_->node.failPending();
+    const bool collision = hopHeard_ && !lastHopFailed(hopNextHop_);
+    setHopFailed(hopNextHop_, true);
+    core_->node.failPending(collision);
     awaitingHop_ = false;
     core_->monitor.hopFailed(hopNextHop_, now);
     if (own) {
@@ -514,6 +548,28 @@ void Stack::runHopWait(std::uint32_t now) {
             finish(ping_, StackEventType::Pong, CheckResult::Failed, SendError::NoRoute, now);
         }
     }
+}
+
+bool Stack::lastHopFailed(std::uint16_t nextHop) const {
+    for (std::uint16_t id : failedHops_)
+        if (id == nextHop) return true;
+    return false;
+}
+
+// A full list forgets its oldest entry; that next hop's next failure then
+// counts as its first.
+void Stack::setHopFailed(std::uint16_t nextHop, bool failed) {
+    const std::size_t count = sizeof(failedHops_) / sizeof(failedHops_[0]);
+    for (std::size_t i = 0; i < count; ++i)
+        if (failedHops_[i] == nextHop) {
+            if (failed) return;
+            for (std::size_t j = i; j + 1 < count; ++j) failedHops_[j] = failedHops_[j + 1];
+            failedHops_[count - 1] = 0;
+            return;
+        }
+    if (!failed || nextHop == 0) return;
+    for (std::size_t j = count - 1; j > 0; --j) failedHops_[j] = failedHops_[j - 1];
+    failedHops_[0] = nextHop;
 }
 
 // Routes and sessions.
@@ -602,7 +658,9 @@ bool Stack::perform(const Waiting& job) {
             core_->node.abandonDeliveryWait();
             return false;
         }
-        delivery_ = {job.peer, now, now + settings_.confirmWait, true, true};
+        deliveryPacket_ = packet;
+        deliveryRepeats_ = 0;
+        delivery_ = {job.peer, now, now + settings_.confirmWait / settings_.confirmAttempts, true, true};
         return true;
     }
     case Operation::Ping: {
@@ -655,17 +713,25 @@ void Stack::finish(Check& check, StackEventType type, CheckResult result, SendEr
 void Stack::runChecks(std::uint32_t now) {
     // No answer in time: delivery is unknown, and the session may be broken,
     // so authenticate again. See §4.3.1 and §7.1.
+    if (delivery_.active && delivery_.sent && timeReached(now, delivery_.deadline) &&
+        deliveryRepeats_ + 1u < settings_.confirmAttempts && core_->node.sessionWith(delivery_.peer) != nullptr) {
+        // The data or its ACK was lost. Send the same packet again: the
+        // destination delivers it once and answers each copy. See §7.1.
+        if (enqueue(deliveryPacket_, 0)) ++deliveryRepeats_;
+        else deliveryRepeats_ = settings_.confirmAttempts;
+        delivery_.deadline = now + settings_.confirmWait / settings_.confirmAttempts;
+    }
     if (delivery_.active && delivery_.sent && timeReached(now, delivery_.deadline)) {
         core_->node.abandonDeliveryWait();
         const std::uint16_t peer = delivery_.peer;
         finish(delivery_, StackEventType::Delivery, CheckResult::NoAnswer, SendError::None, now);
-        reconnect(peer, true);
+        if (missedAnswer(peer, now)) reconnect(peer, true);
     }
     if (ping_.active && ping_.sent && timeReached(now, ping_.deadline)) {
         core_->node.abandonPingWait();
         const std::uint16_t peer = ping_.peer;
         finish(ping_, StackEventType::Pong, CheckResult::NoAnswer, SendError::None, now);
-        reconnect(peer, true);
+        if (missedAnswer(peer, now)) reconnect(peer, true);
     }
 }
 
@@ -681,7 +747,27 @@ void Stack::noteActivity(std::uint16_t peer, std::uint32_t now) {
             (slot->active && entry.active && static_cast<std::int32_t>(entry.last - slot->last) < 0);
         if (better) slot = &entry;
     }
-    *slot = {peer, now, 0, true};
+    *slot = {peer, now, 0, true, 0};
+}
+
+// One exchange got no answer. A peer that lost its session, for example by
+// restarting, answers nothing, so the next exchange fails too. One answer lost
+// on a busy channel is not worth a route discovery and a new authentication,
+// which load the channel further, so only the second miss in a row counts.
+bool Stack::missedAnswer(std::uint16_t peer, std::uint32_t now) {
+    noteActivity(peer, now);
+    for (Activity& entry : activity_) {
+        if (!entry.active || entry.peer != peer) continue;
+        if (++entry.unanswered < 2) return false;
+        entry.unanswered = 0;
+        return true;
+    }
+    return true;
+}
+
+void Stack::answered(std::uint16_t peer) {
+    for (Activity& entry : activity_)
+        if (entry.active && entry.peer == peer) entry.unanswered = 0;
 }
 
 void Stack::reconnect(std::uint16_t peer, bool unanswered) {
@@ -719,6 +805,13 @@ void Stack::runSessions(std::uint32_t now) {
         } else if (!entry.awaitingResponse && timeReached(now, entry.renewAt) && !ready(entry.peer)) {
             reconnect(entry.peer);
         }
+    }
+    // The same for the subscriptions this node publishes to: an update is due
+    // but cannot be sent, so connect again rather than skip updates until the
+    // subscriber renews. See §8.4.
+    for (PublisherSubscription& entry : core_->published) {
+        if (entry.active && timeReached(now, entry.nextPublish) && !ready(entry.subscriber))
+            reconnect(entry.subscriber);
     }
 }
 
@@ -816,6 +909,12 @@ void Stack::runLinks(std::uint32_t now) {
         if (authenticatingPeer_ != 0 && authenticatingPeer_ != peer) continue;
         if (authenticatingPeer_ == peer) {
             if (!timeReached(now, authenticationDeadline_)) continue;
+            // This node gave way to the peer's own attempt and answered it. The
+            // peer retries its AUTHO, so keep waiting for that. See §4.2.
+            if (node.respondingTo(peer, now)) {
+                authenticationDeadline_ = now + settings_.authenticationWait;
+                continue;
+            }
             OutgoingPacket retry{};
             if (sentAutho_ && authenticationAttempt_ < settings_.authenticationAttempts &&
                 node.retryAuthenticationFinish(retry)) {
@@ -867,6 +966,7 @@ void Stack::receive(const std::uint8_t* packet, std::size_t size, std::int16_t r
                           heard.currentSenderId != core_->record.nodeId && !node.isIgnoring(heard.currentSenderId);
     if (measured) {
         core_->monitor.heard(heard.currentSenderId, rssi, snr, now);
+        if (awaitingHop_ && heard.currentSenderId == hopNextHop_) hopHeard_ = true;
         // Routes are built only from links that work. See §6.3.
         const MessageType type = static_cast<MessageType>(heard.messageType);
         std::int16_t recent = snr;
@@ -886,7 +986,10 @@ void Stack::receive(const std::uint8_t* packet, std::size_t size, std::int16_t r
     if (outcome.check == ProcessResult::SecurityFailed || outcome.check == ProcessResult::TooOld ||
         outcome.check == ProcessResult::MissingSession)
         ++core_->monitor.counters().securityDrops;
-    if (outcome.hopAcknowledged) awaitingHop_ = false;
+    if (outcome.hopAcknowledged && awaitingHop_) {
+        awaitingHop_ = false;
+        setHopFailed(hopNextHop_, false);
+    }
     const std::uint16_t source = detail::readUint16(packet + 4);
     for (std::uint8_t i = 0; i < outcome.outgoingCount; ++i) {
         const OutgoingPacket& out = outputs[i];
@@ -898,6 +1001,21 @@ void Stack::receive(const std::uint8_t* packet, std::size_t size, std::int16_t r
             ++core_->monitor.counters().packetsForwarded;
         if (typeOf(out) == MessageType::AUTHO && source == authenticatingPeer_) sentAutho_ = true;
     }
+    // The peer started its own attempt, which this node ignores because it has
+    // the higher ID. Had the peer received this node's AUTHA it would have
+    // answered it, so that AUTHA was lost: start again now rather than at the
+    // timeout, when both nodes would give up together and repeat. See §4.2.
+    if (outcome.authenticationIgnored && source == authenticatingPeer_ && !sentAutho_ &&
+        !queuedAuthentication(source)) {
+        node.cancelAuthentication();
+        OutgoingPacket start{};
+        if (node.beginAuthentication(source, now, start)) {
+            enqueue(start, 0);
+            authenticationDeadline_ = now + settings_.authenticationWait;
+        } else {
+            authenticatingPeer_ = 0;
+        }
+    }
     if (outcome.sessionEstablished) {
         if (Session* session = node.sessionWith(source)) {
             session->setExpiry(now + settings_.sessionLifetime);
@@ -907,6 +1025,9 @@ void Stack::receive(const std::uint8_t* packet, std::size_t size, std::int16_t r
         if (link(source, false) != nullptr) connected(source);
         else if (!hadSession) emit(StackEventType::Connected, source);  // not for a renewal
     }
+    // Anything protected from the peer shows its session works.
+    if (outcome.deliveryAcknowledged || outcome.pongReceived) answered(source);
+    if (outcome.deliverData) answered(outcome.dataSource);
     if (outcome.deliveryAcknowledged && delivery_.active && delivery_.sent && source == delivery_.peer) {
         noteActivity(source, now);
         finish(delivery_, StackEventType::Delivery, CheckResult::Ok, SendError::None, now);

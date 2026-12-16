@@ -38,6 +38,8 @@ public:
     // True while this node answered an AUTHA and waits for the AUTHO; peerId is the
     // node that started. The caller decides when to give up and calls cancel().
     bool respondingTo(std::uint16_t& peerId) const;
+    // The peer of the attempt in progress, or 0 when there is none.
+    std::uint16_t pendingPeer() const;
     // Stop a pending attempt after its caller-selected retry timeout.
     // The caller reports the failure to the application. An active session is unchanged.
     void cancel();

@@ -13,6 +13,7 @@ bool randomBytes(void* context, std::uint8_t* output, std::size_t size) {
 }
 
 bool saveSequence(void*, std::uint32_t) { return true; }
+bool saveStatic(void*, std::uint16_t, std::uint16_t, std::uint16_t, std::uint32_t) { return true; }
 
 struct Fixture {
     std::uint8_t rootPrivate[64]{}, rootPublic[32]{};
@@ -28,9 +29,11 @@ struct Fixture {
     LMCP::Session aSession{aWindow, 4}, bSession{bWindow, 4};
     LMCP::RouteEntry aRoutes[2]{}, bRoutes[2]{};
     LMCP::DuplicateRecord aSeen[16]{}, bSeen[16]{};
+    LMCP::StaticCounterRecord aCounters[2]{};
+    LMCP::StaticRouteState aStatic{aCounters, 2, 0, saveStatic, nullptr};
     LMCP::Node a{1, 0x1234, 2, aRoutes, 2, aSeen, 16, 1000, 0,
                  saveSequence, nullptr, &aSession, 1, nullptr, nullptr, &aAuth,
-                 &aStore, rootPublic, &aRecord};
+                 &aStore, rootPublic, &aRecord, &aStatic};
     LMCP::Node b{2, 0x1234, 2, bRoutes, 2, bSeen, 16, 1000, 0,
                  saveSequence, nullptr, &bSession, 1, nullptr, nullptr, &bAuth,
                  &bStore, rootPublic, &bRecord};
@@ -128,6 +131,59 @@ void test_node_authentication_data_and_health() {
     TEST_ASSERT_FALSE(f.a.sendData(2, payload, sizeof(payload), false, false, 15, data));
     TEST_ASSERT_TRUE(f.a.lastSendError() == LMCP::SendError::NoSession);
     TEST_ASSERT_FALSE(f.aSession.isActive());
+}
+
+// A session between a and b, a having started it. Packets are timed from now.
+void authenticate(Fixture& f, std::uint32_t now) {
+    LMCP::OutgoingPacket start{}, reply[2]{}, finish[2]{}, ack[2]{}, spare[2]{};
+    std::uint8_t body[256]{};
+    TEST_ASSERT_TRUE(f.a.beginAuthentication(2, now, start));
+    f.b.receive(start.bytes, start.size, now + 1, false, reply, body, sizeof(body));
+    f.a.receive(reply[0].bytes, reply[0].size, now + 2, false, finish, body, sizeof(body));
+    f.b.receive(finish[0].bytes, finish[0].size, now + 3, false, ack, body, sizeof(body));
+    TEST_ASSERT_TRUE(f.a.receive(ack[0].bytes, ack[0].size, now + 4, false, spare, body,
+                                 sizeof(body)).sessionEstablished);
+    TEST_ASSERT_TRUE(f.bSession.isActive());
+}
+
+// The confirmation of a handshake made with the old record must not start a
+// session after the node's own record was replaced.
+void test_own_identity_update_ends_the_handshake_in_progress() {
+    Fixture f;
+    LMCP::OutgoingPacket start{}, reply[2]{}, finish[2]{}, ack[2]{}, spare[2]{}, update{};
+    std::uint8_t body[256]{};
+    TEST_ASSERT_TRUE(f.a.beginAuthentication(2, 0, start));
+    f.b.receive(start.bytes, start.size, 1, false, reply, body, sizeof(body));
+    f.a.receive(reply[0].bytes, reply[0].size, 2, false, finish, body, sizeof(body));
+    f.b.receive(finish[0].bytes, finish[0].size, 3, false, ack, body, sizeof(body));
+    auto newer = f.aRecord;
+    newer.recordVersion = 2;
+    newer.roles = 0;
+    f.sign(newer);
+    TEST_ASSERT_TRUE(f.a.broadcastIdentityUpdate(newer, 4, update));
+    auto confirmed = f.a.receive(ack[0].bytes, ack[0].size, 5, false, spare, body, sizeof(body));
+    TEST_ASSERT_FALSE(confirmed.sessionEstablished);
+    TEST_ASSERT_FALSE(f.aSession.isActive());
+}
+
+// A static route can carry its administrator's newer record. Accepting it
+// ends the session made with the old one, as a MODI would. See §4.1.2.
+void test_newer_record_in_a_static_route_ends_the_session() {
+    Fixture f;
+    authenticate(f, 0);
+    auto newer = f.aRecord;
+    newer.recordVersion = 2;
+    newer.roles = 4 | LMCP::ROLE_ADMINISTRATOR;
+    f.sign(newer);
+    LMCP::OutgoingPacket update{}, route{}, forwarded[2]{};
+    std::uint8_t body[256]{};
+    TEST_ASSERT_TRUE(f.a.broadcastIdentityUpdate(newer, 10, update));  // b does not hear it
+    const std::uint16_t path[] = {1, 2};
+    TEST_ASSERT_TRUE(f.a.broadcastStaticRoute(path, 2, f.aPrivate, 11, route));
+    auto received = f.b.receive(route.bytes, route.size, 12, false, forwarded, body, sizeof(body));
+    TEST_ASSERT_TRUE(received.check == LMCP::ProcessResult::Accepted);
+    TEST_ASSERT_EQUAL_UINT16(2, f.bStore.find(1)->recordVersion);
+    TEST_ASSERT_FALSE(f.bSession.isActive());
 }
 
 void test_identity_update_changes_roles_and_rejects_older_record() {
@@ -412,6 +468,8 @@ int main() {
     UNITY_BEGIN();
     RUN_TEST(test_node_authentication_data_and_health);
     RUN_TEST(test_identity_update_changes_roles_and_rejects_older_record);
+    RUN_TEST(test_own_identity_update_ends_the_handshake_in_progress);
+    RUN_TEST(test_newer_record_in_a_static_route_ends_the_session);
     RUN_TEST(test_autho_retry_survives_duplicate_cache_expiry_and_eviction);
     RUN_TEST(test_hub_keeps_one_session_per_peer);
     RUN_TEST(test_full_session_slots_refuse_a_new_peer);

@@ -103,6 +103,10 @@ bool AuthenticationAttempt::respond(std::uint16_t peerId, const AuthA& request, 
     return true;
 }
 
+std::uint16_t AuthenticationAttempt::pendingPeer() const {
+    return phase_ == Phase::Idle ? 0 : peerId_;
+}
+
 bool AuthenticationAttempt::respondingTo(std::uint16_t& peerId) const {
     if (phase_ != Phase::WaitingFinish || isInitiator_) return false;
     peerId = peerId_;

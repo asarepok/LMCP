@@ -107,6 +107,12 @@ struct SubscriberSubscription {
     std::uint32_t responseDeadline;
     std::uint32_t received;
     std::uint32_t lost;
+    // When the last update or granted renewal arrived, and the earliest time
+    // for another early renewal while updates stay away.
+    std::uint32_t lastHeard;
+    std::uint32_t nextEarlyRenewal;
+    // The renewal awaiting its answer was sent early, because updates stopped.
+    bool earlyRenewal;
     std::uint8_t pendingToken;
     std::uint8_t lastSequence;
     bool awaitingResponse;
@@ -128,6 +134,11 @@ struct MessengerSettings {
     std::uint32_t minimumInterval;
     // Every Nth PUBLISH of a subscription is sent as DATA; the rest as DATAI. See §8.5.
     std::uint8_t publishDataEvery;
+    // A subscriber that gets no update for this many granted intervals renews
+    // at once: the publisher may have ended the subscription after a failed
+    // DATA (§8.4). While updates stay away it renews again after the same
+    // time, or twice responseWait if longer. 0 turns it off.
+    std::uint8_t renewAfterQuietIntervals;
 };
 
 MessengerSettings defaultMessengerSettings();

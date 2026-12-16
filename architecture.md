@@ -724,13 +724,20 @@ When choosing between dynamic routes to the same destination, a node:
 
 ### 6.4 Next-Hop Failure
 
-Unicast packets are addressed to one destination. When a node sends a unicast packet that requires a hop acknowledgement, the next hop confirms that it received the packet, either with `HACK` or by forwarding it (see [Implicit Hop Acknowledgement](#533-implicit-hop-acknowledgement)). If the sending node receives no hop acknowledgement after its attempts, it discards the packet and treats the next hop as unreachable. The implementation chooses the number and timing of attempts.
+Unicast packets are addressed to one destination. When a node sends a unicast packet that requires a hop acknowledgement, the next hop confirms that it received the packet, either with `HACK` or by forwarding it (see [Implicit Hop Acknowledgement](#533-implicit-hop-acknowledgement)). If the sending node receives no hop acknowledgement after its attempts, it discards the packet. The implementation chooses the number and timing of attempts.
 
-If a relay receives a unicast packet for another node and has no route to its destination, it MUST drop the packet without sending `HACK`. It does not buffer the packet or start route discovery for that forwarded packet. The previous node can retry and, if it receives no `HACK`, remove its route through the relay. When that node needs the route again, it can start route discovery.
+A failed hop is not always a missing neighbour. Sometimes every attempt is lost to a collision. The node keeps its routes through the next hop if both of these are true:
+
+- The node heard the next hop while it was sending the packet.
+- The node's last packet to that next hop got through.
+
+Otherwise, the node treats the next hop as unreachable.
+
+If a relay receives a unicast packet for another node and has no route to its destination, it MUST drop the packet without sending `HACK`. It does not buffer the packet or start route discovery for that forwarded packet. The previous node removes its route through the relay after two failures in a row. When that node needs the route again, it can start route discovery.
 
 Broadcast packets do not use hop ACKs.
 
-If the affected route is dynamic, the node removes it from its routing table. When a route to that destination is needed again and no other valid route is available, the node starts route discovery.
+If the next hop is unreachable and the affected route is dynamic, the node removes it from its routing table. When a route to that destination is needed again and no other valid route is available, the node starts route discovery.
 
 ### 6.5 Hop Limit
 

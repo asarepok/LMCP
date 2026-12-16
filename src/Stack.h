@@ -122,6 +122,9 @@ struct StackSettings {
     std::uint32_t sessionGrace;
     // Wait for a delivery ACK or a PONG before reporting no answer.
     std::uint32_t confirmWait;
+    // Times a confirmed send goes out within confirmWait. A lost ACK is
+    // answered again when the same packet is repeated. See §7.1.
+    std::uint8_t confirmAttempts;
     // How long duplicate records are kept; also the Packet ID reuse wait. A
     // node with a saved Packet ID position does not wait after a restart. See §3.1.
     std::uint32_t duplicateRetention;
@@ -319,6 +322,7 @@ private:
         std::uint32_t last;
         std::uint32_t renewedFor;  // expiry time of the session already renewed
         bool active;
+        std::uint8_t unanswered;   // exchanges in a row that got no answer
     };
     struct Queued {
         OutgoingPacket packet;
@@ -342,6 +346,9 @@ private:
     Link links_[LMCP_MAX_SESSIONS];
     Check delivery_;
     Check ping_;
+    // The confirmed packet as sent, to repeat it unchanged, and repeats so far.
+    OutgoingPacket deliveryPacket_;
+    std::uint8_t deliveryRepeats_;
     Activity activity_[LMCP_MAX_SESSIONS];
     Queued queue_[LMCP_MAX_QUEUED];
     // The authentication in progress, at most one at a time.
@@ -355,13 +362,19 @@ private:
     std::uint32_t hopDeadline_;
     std::uint32_t hopWaitFor_;
     std::uint16_t hopNextHop_;
+    bool hopHeard_;  // the next hop was heard while this packet was sent
+    // Next hops whose last packet got no hop acknowledgement. See §6.4.
+    std::uint16_t failedHops_[LMCP_MAX_NEIGHBOURS];
     std::uint32_t channelRetryAt_;
+    std::uint8_t transmitFailures_;  // in a row, by the radio
 
     static bool randomThunk(void* context, std::uint8_t* buffer, std::size_t size);
     static bool publishHealth(void* context, std::uint16_t subscriber, std::uint8_t* update,
                               std::size_t capacity, std::size_t& size);
     static bool administratorOnly(void* context, std::uint16_t subscriber);
     bool transmit(const OutgoingPacket& packet);
+    bool lastHopFailed(std::uint16_t nextHop) const;
+    void setHopFailed(std::uint16_t nextHop, bool failed);
     static bool saveSequence(void* context, std::uint32_t value);
     static bool savePacketPosition(void* context, std::uint16_t resumeAt);
     static bool saveIdentity(void* context, const IdentityRecord& record);
@@ -376,6 +389,8 @@ private:
               std::size_t size = 0, SendError error = SendError::None);
     bool enqueue(const OutgoingPacket& packet, std::uint32_t delay);
     bool queuedForward(const std::uint8_t* packet, std::size_t size) const;
+    // An AUTHA to peer is still waiting in the queue.
+    bool queuedAuthentication(std::uint16_t peer) const;
     bool ready(std::uint16_t peer);
     bool wait(Operation operation, std::uint16_t peer, const char* topic,
               const std::uint8_t* content, std::size_t size,
@@ -398,6 +413,9 @@ private:
     // one is confirmed, or finds a route and a session if there is none.
     void reconnect(std::uint16_t peer, bool unanswered = false);
     void runHopWait(std::uint32_t now);
+    bool missedAnswer(std::uint16_t peer, std::uint32_t now);
+    void answered(std::uint16_t peer);
+    std::uint32_t hopWait();
     void runQueue(std::uint32_t now);
     bool sendNow(const OutgoingPacket& packet, std::uint32_t now);
     std::uint32_t randomBelow(std::uint32_t limit);

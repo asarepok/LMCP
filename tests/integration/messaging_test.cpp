@@ -212,11 +212,11 @@ LMCP::MessengerSettings settings() {
 
 struct Messengers {
     LMCP::Messenger a, b;
-    explicit Messengers(Network& n)
+    explicit Messengers(Network& n, const LMCP::MessengerSettings& s = settings())
         : a(n.a, transmit, &n.endpoints[0], record, &n.events[0], n.topics[0], 3,
-            n.requests[0], 2, n.published[0], 1, n.subscribed[0], 2, settings()),
+            n.requests[0], 2, n.published[0], 1, n.subscribed[0], 2, s),
           b(n.b, transmit, &n.endpoints[1], record, &n.events[1], n.topics[1], 3,
-            n.requests[1], 2, n.published[1], 1, n.subscribed[1], 2, settings()) {
+            n.requests[1], 2, n.published[1], 1, n.subscribed[1], 2, s) {
         n.messengers[0] = &a;
         n.messengers[1] = &b;
     }
@@ -327,6 +327,78 @@ void test_subscription_publishes_renews_and_unsubscribes() {
     TEST_ASSERT_EQUAL_UINT(before, n.events[0].count);
 }
 
+struct Restricted {
+    std::uint8_t count = 0;
+    bool allowed = true;
+};
+
+bool restrictedPublish(void* context, std::uint16_t, std::uint8_t* update, std::size_t capacity,
+                       std::size_t& size) {
+    auto& topic = *static_cast<Restricted*>(context);
+    if (capacity < 1) return false;
+    update[0] = topic.count++;
+    size = 1;
+    return true;
+}
+
+bool restrictedCheck(void* context, std::uint16_t) {
+    return static_cast<Restricted*>(context)->allowed;
+}
+
+// A subscriber that loses the permission a topic needs gets no more updates,
+// even though its lease has not ended.
+void test_subscriber_that_loses_permission_gets_no_more_updates() {
+    Network n;
+    n.authenticate();
+    Messengers m(n);
+    Restricted topic;
+    TEST_ASSERT_TRUE(m.b.offer("health", nullptr, restrictedPublish, &topic, restrictedCheck));
+    TEST_ASSERT_TRUE(m.a.subscribe(2, "health", 500, 0, 0));
+    n.pump(0);
+    for (std::uint32_t t = 100; t <= 2000; t += 100) {
+        m.a.poll(t);
+        m.b.poll(t);
+        n.pump(t);
+    }
+    const std::size_t updates = n.events[0].number(LMCP::MessageEventType::Update);
+    TEST_ASSERT_TRUE(updates > 0);
+    topic.allowed = false;
+    for (std::uint32_t t = 2100; t <= 3500; t += 100) {
+        m.b.poll(t);
+        n.pump(t);
+    }
+    TEST_ASSERT_EQUAL_UINT(updates, n.events[0].number(LMCP::MessageEventType::Update));
+    TEST_ASSERT_FALSE(n.published[1][0].active);
+}
+
+// An update delayed by retries can arrive after the next one. It was counted
+// as lost when the next one arrived, and is not a jump of about 255.
+void test_late_update_is_not_counted_as_lost() {
+    Network n;
+    n.authenticate();
+    Messengers m(n);
+    std::uint8_t counter = 0;
+    TEST_ASSERT_TRUE(m.b.offer("telemetry", nullptr, telemetry, &counter));
+    TEST_ASSERT_TRUE(m.a.subscribe(2, "telemetry", 1000, 0, 0));
+    n.pump(0);
+    TEST_ASSERT_NOT_NULL(n.events[0].last(LMCP::MessageEventType::SubscriptionStarted));
+    const std::uint8_t order[] = {0, 1, 3, 2, 4, 5};
+    const std::uint32_t lostAfter[] = {0, 0, 1, 0, 0, 0};
+    const std::uint16_t topic = LMCP::topicId("telemetry");
+    for (std::size_t i = 0; i < sizeof(order); ++i) {
+        const std::uint8_t content[] = {order[i]};
+        LMCP::AppMessage message{LMCP::MessageKind::Publish, topic, order[i], content, sizeof(content)};
+        std::uint8_t bytes[16];
+        std::size_t size = 0;
+        TEST_ASSERT_TRUE(LMCP::writeAppMessage(message, bytes, sizeof(bytes), size));
+        m.a.receive(2, bytes, size, 100 + i);
+        const Recorded* update = n.events[0].last(LMCP::MessageEventType::Update);
+        TEST_ASSERT_NOT_NULL(update);
+        TEST_ASSERT_EQUAL_UINT8(order[i], update->event.sequence);
+        TEST_ASSERT_EQUAL_UINT32(lostAfter[i], update->event.lost);
+    }
+}
+
 void test_lost_update_is_counted() {
     Network n;
     n.authenticate();
@@ -376,6 +448,78 @@ void test_new_subscription_at_publisher_is_not_a_gap() {
     const Recorded* update = n.events[0].last(LMCP::MessageEventType::Update);
     TEST_ASSERT_TRUE(update->event.sequence < 5);
     TEST_ASSERT_EQUAL_UINT32(0, update->event.lost);
+}
+
+// The publisher dropped the subscription after a failed DATA (§8.4), which
+// the subscriber cannot see. Once updates stop for a few intervals, the
+// subscriber renews at once instead of waiting until half the lease.
+void test_subscriber_renews_when_updates_stop() {
+    Network n;
+    n.authenticate();
+    LMCP::MessengerSettings longLease = settings();
+    longLease.maximumLease = 60000;
+    Messengers m(n, longLease);
+    std::uint8_t counter = 0;
+    TEST_ASSERT_TRUE(m.b.offer("telemetry", nullptr, telemetry, &counter));
+    TEST_ASSERT_TRUE(m.a.subscribe(2, "telemetry", 1000, 60000, 0));
+    n.pump(0);
+    std::uint32_t t = 100;
+    for (; t <= 3000; t += 100) {
+        m.a.poll(t);
+        m.b.poll(t);
+        n.pump(t);
+    }
+    const std::size_t before = n.events[0].number(LMCP::MessageEventType::Update);
+    TEST_ASSERT_TRUE(before >= 2);
+    m.b.dropSubscriber(1);
+    for (; t <= 9000; t += 100) {
+        m.a.poll(t);
+        m.b.poll(t);
+        n.pump(t);
+    }
+    TEST_ASSERT_TRUE(n.events[0].number(LMCP::MessageEventType::Update) > before);
+    TEST_ASSERT_EQUAL_UINT(0, n.events[0].number(LMCP::MessageEventType::SubscriptionEnded));
+}
+
+// Updates stop because the channel is busy, and the early renewal is lost
+// too. That is not a broken session: it must not make the node reconnect,
+// which would only load the channel more.
+void test_unanswered_early_renewal_does_not_reconnect() {
+    Network n;
+    n.authenticate();
+    LMCP::MessengerSettings longLease = settings();
+    longLease.maximumLease = 60000;
+    Messengers m(n, longLease);
+    std::uint8_t counter = 0;
+    TEST_ASSERT_TRUE(m.b.offer("telemetry", nullptr, telemetry, &counter));
+    TEST_ASSERT_TRUE(m.a.subscribe(2, "telemetry", 1000, 60000, 0));
+    n.pump(0);
+    std::uint32_t t = 100;
+    for (; t <= 3000; t += 100) {
+        m.a.poll(t);
+        m.b.poll(t);
+        n.pump(t);
+    }
+    m.b.dropSubscriber(1);
+    n.dropData[0] = 1;  // the early renewal
+    for (; t <= 7000; t += 100) {
+        m.a.poll(t);
+        m.b.poll(t);
+        n.pump(t);
+    }
+    TEST_ASSERT_EQUAL_UINT(0, n.dropData[0]);
+    TEST_ASSERT_TRUE(n.subscribed[0][0].active);
+    TEST_ASSERT_FALSE(n.subscribed[0][0].awaitingResponse);
+    TEST_ASSERT_FALSE(n.subscribed[0][0].missedRenewal);
+    // Still quiet: the subscriber renews early again, well before the
+    // regular retry a quarter of the lease later, and updates come back.
+    const std::size_t before = n.events[0].number(LMCP::MessageEventType::Update);
+    for (; t <= 12000; t += 100) {
+        m.a.poll(t);
+        m.b.poll(t);
+        n.pump(t);
+    }
+    TEST_ASSERT_TRUE(n.events[0].number(LMCP::MessageEventType::Update) > before);
 }
 
 void test_lease_ends_when_renewals_are_lost() {
@@ -481,8 +625,12 @@ int main() {
     RUN_TEST(test_request_gets_response_and_status);
     RUN_TEST(test_lost_response_times_out_and_late_answer_is_ignored);
     RUN_TEST(test_subscription_publishes_renews_and_unsubscribes);
+    RUN_TEST(test_subscriber_that_loses_permission_gets_no_more_updates);
+    RUN_TEST(test_late_update_is_not_counted_as_lost);
     RUN_TEST(test_lost_update_is_counted);
     RUN_TEST(test_new_subscription_at_publisher_is_not_a_gap);
+    RUN_TEST(test_subscriber_renews_when_updates_stop);
+    RUN_TEST(test_unanswered_early_renewal_does_not_reconnect);
     RUN_TEST(test_lease_ends_when_renewals_are_lost);
     RUN_TEST(test_refused_and_unanswered_subscriptions);
     RUN_TEST(test_restarted_subscriber_stops_unwanted_updates);

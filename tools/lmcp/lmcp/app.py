@@ -8,6 +8,7 @@ from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.css.query import NoMatches
 from textual.screen import Screen
 from textual.widgets import DataTable, Footer, Input, Label, ListItem, ListView, RichLog, Static
 
@@ -577,5 +578,9 @@ class LmcpApp(App):
     def refresh_now(self):
         self.last_refresh = time.monotonic()
         screen = self.screen
-        if hasattr(screen, "refresh_view"):
-            screen.refresh_view(self.controller)
+        # A screen being opened has no widgets yet; the next tick shows it.
+        if hasattr(screen, "refresh_view") and screen.is_mounted:
+            try:
+                screen.refresh_view(self.controller)
+            except NoMatches:
+                pass

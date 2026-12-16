@@ -209,6 +209,8 @@ public:
 private:
     struct Board : LMCP::Platform {
         LMCP_ESP32* owner = nullptr;
+        bool receiving = false;           // a packet was arriving at the last check
+        std::uint32_t receivingSince = 0;
         std::uint32_t now() override;
         bool randomBytes(std::uint8_t* buffer, std::size_t size) override;
         bool load(const char* key, std::uint8_t* buffer, std::size_t capacity, std::size_t& size) override;

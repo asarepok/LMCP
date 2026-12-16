@@ -462,9 +462,14 @@ bool Session::activate(SessionKeys& candidate, bool isInitiator) {
             old.moveTo(keys_);
             return false;
         }
-        old.moveTo(previousKeys_);
-        received_.moveTo(previous_);
-        previousIsInitiator_ = isInitiator_;
+        // Without its received-counter history the old session could accept a
+        // repeated packet, so it is kept only if that history moves too.
+        if (received_.moveTo(previous_)) {
+            old.moveTo(previousKeys_);
+            previousIsInitiator_ = isInitiator_;
+        } else {
+            old.clear();
+        }
     } else if (!candidate.moveTo(keys_)) {
         return false;
     }

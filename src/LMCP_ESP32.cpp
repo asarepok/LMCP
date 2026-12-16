@@ -87,12 +87,30 @@ bool LMCP_ESP32::Board::transmit(const std::uint8_t* packet, std::size_t size) {
     return state == RADIOLIB_ERR_NONE;
 }
 
-// Channel activity detection before sending. See architecture.md §3.5.
+// Checks the channel before sending. See architecture.md §3.5. The radio is
+// always receiving, and once it has a packet's header it flags that until the
+// packet ends. Reading the flag does not disturb reception. A channel scan
+// would: it stops the packet being received, and sees only the preamble, so
+// a packet already past its preamble looks like a free channel.
 bool LMCP_ESP32::Board::channelBusy() {
     if (radioEvent) return true;  // a packet arrived; handle it first
-    const int16_t state = owner->radio_.scanChannel();
-    owner->startListening();
-    return state == RADIOLIB_LORA_DETECTED;
+    if (owner->radio_.checkIrq(RADIOLIB_IRQ_HEADER_VALID) != 1) {
+        receiving = false;
+        return false;
+    }
+    const std::uint32_t at = millis();
+    if (!receiving) {
+        receiving = true;
+        receivingSince = at;
+        return true;
+    }
+    // No packet lasts this long: the flag is stale, so start receiving afresh.
+    if (at - receivingSince > 2 * timeOnAir(LMCP::MAX_PACKET_SIZE)) {
+        owner->startListening();
+        receiving = false;
+        return false;
+    }
+    return true;
 }
 
 std::uint32_t LMCP_ESP32::Board::timeOnAir(std::size_t size) {
@@ -270,6 +288,16 @@ bool LMCP_ESP32::begin(bool waitForProvisioning) {
         delay(10);  // lets other tasks and the watchdog run
     }
 
+    // RadioLib reports a write it cannot read back, which is what a missing or
+    // miswired radio looks like. Checked first: the stack asks the radio for
+    // airtimes, which a radio that never started cannot answer.
+    const int16_t ready = radio_.standby();
+    if (ready != RADIOLIB_ERR_NONE) {
+        say(false, "LMCP: the radio is not responding (RadioLib error %d). Check the wiring, "
+                        "and that radio.begin() succeeded before lmcp.begin().", ready);
+        return fail();
+    }
+
     switch (stack_.begin()) {
     case LMCP::BeginResult::Ok:
         break;
@@ -287,8 +315,6 @@ bool LMCP_ESP32::begin(bool waitForProvisioning) {
     for (Topic& topic : topics_)
         if (topic.name != nullptr && !topic.offered) offerTopic(topic);
 
-    // RadioLib reports a write it cannot read back, which is what a missing or
-    // miswired radio looks like. The sketch must have called radio.begin().
     radio_.setIrqAction(&LMCP_ESP32::radioInterrupt);
     radioEvent = false;
     const int16_t state = radio_.startReceive();
@@ -362,7 +388,9 @@ void LMCP_ESP32::handleRadio() {
     // while they still describe this packet.
     const float rssi = radio_.getRSSI();
     const float snr = radio_.getSNR() * 4;
-    startListening();
+    // The radio keeps receiving after a packet. Starting reception again would
+    // pass through standby and lose a packet that follows straight after, such
+    // as the ACK a destination sends right after its HACK.
     if (state != RADIOLIB_ERR_NONE) return;
     if (debug_) tracePacket("heard", packet, length, true, rssi, snr / 4);
     stack_.receive(packet, length, static_cast<std::int16_t>(rssi < -32768 ? -32768 : rssi > 32767 ? 32767 : rssi),

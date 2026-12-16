@@ -282,6 +282,39 @@ void test_update_passes_verified_records_to_the_node() {
     TEST_ASSERT_TRUE(broadcasts.seen[2].second);
 }
 
+// The running node saves newer records it hears over the radio. An older
+// record given over USB afterwards must not replace it, and a refusal by the
+// node reaches the tool.
+void test_record_saved_by_the_node_is_not_rolled_back() {
+    Flash flash;
+    Root root;
+    LMCP::Provisioner board(flash);
+    TEST_ASSERT_TRUE(board.start());
+    const auto publicKey = publicKeyFrom(board);
+    TEST_ASSERT_EQUAL_STRING("LMCP OK node=0001",
+        ask(board, "LMCP PROVISION rec=" + root.record(publicKey, 1) + " root=" + root.rootHex()).c_str());
+    // Version 3 arrives over the radio and the node saves it.
+    const std::string third = root.record(publicKey, 1, LMCP::ROLE_ENDPOINT, 3);
+    flash.values[LMCP::storage::IDENTITY] = unhex(third);
+    TEST_ASSERT_EQUAL_STRING("LMCP ERROR version",
+        ask(board, "LMCP PROVISION rec=" + root.record(publicKey, 1, LMCP::ROLE_RELAY, 2) +
+                   " root=" + root.rootHex()).c_str());
+    TEST_ASSERT_EQUAL_STRING(third.c_str(),
+        hex(flash.values[LMCP::storage::IDENTITY].data(), LMCP::IDENTITY_RECORD_SIZE).c_str());
+
+    Broadcasts broadcasts;
+    board.onRecord(&Broadcasts::handle, &broadcasts);
+    broadcasts.answer = "refused";
+    TEST_ASSERT_EQUAL_STRING("LMCP ERROR refused",
+        ask(board, "LMCP PROVISION rec=" + root.record(publicKey, 1, LMCP::ROLE_RELAY, 4) +
+                   " root=" + root.rootHex()).c_str());
+    // A node that is not running applies the saved record when it starts.
+    broadcasts.answer = "not-started";
+    TEST_ASSERT_EQUAL_STRING("LMCP OK node=0001",
+        ask(board, "LMCP PROVISION rec=" + root.record(publicKey, 1, LMCP::ROLE_RELAY, 5) +
+                   " root=" + root.rootHex()).c_str());
+}
+
 void test_keystream_random() {
     LMCP::KeystreamRandom random;
     std::uint8_t out[100]{};
@@ -326,6 +359,7 @@ int main() {
     RUN_TEST(test_provisioned_board_accepts_only_newer_record_from_same_root);
     RUN_TEST(test_names_sync_and_other_lines);
     RUN_TEST(test_update_passes_verified_records_to_the_node);
+    RUN_TEST(test_record_saved_by_the_node_is_not_rolled_back);
     RUN_TEST(test_keystream_random);
     return UNITY_END();
 }

@@ -17,6 +17,7 @@ from .health import HEALTH_TOPIC, Network, parse_report, topic_id
 
 CHAT = 0x01          # first byte of a chat message's data
 MAX_DATA = 223
+REFUSED = 3          # response status: not allowed, such as health for a node that is not an admin
 HEALTH_ID = topic_id(HEALTH_TOPIC)
 
 
@@ -70,7 +71,7 @@ class ChatMessage:
 @dataclass
 class Subscription:
     node: int
-    state: str = "new"        # new, asked, active, ended
+    state: str = "new"        # new, asked, active, ended, refused
     asked: float = 0.0
     retry_at: float = 0.0
 
@@ -127,6 +128,7 @@ class Controller:
         self._health_next = 0.0
         self._attach_next = 0.0
         self._sending = None          # chat message waiting for its DELIVERY
+        self.not_admin = False        # health reports were refused: not an admin node
 
     # Commands.
     def _command(self, line, kind, node=0):
@@ -195,13 +197,21 @@ class Controller:
                 node = int(f["from"])
                 self.subscriptions.setdefault(node, Subscription(node)).state = "active"
                 self.network.node(node).lost_updates = 0   # the node counts again from 0
+            elif kind == "REFUSED" and int(f["topic"], 16) == HEALTH_ID and f.get("status") == str(REFUSED):
+                # Only admin nodes get health reports, so every node refuses
+                # this one alike. Asking again only costs airtime; a restart
+                # of the board (for example after a role change) asks again.
+                if not self.not_admin:
+                    self.not_admin = True
+                    self.network.event("this node is not an admin, so it gets no health reports from the others")
+                for sub in self.subscriptions.values():
+                    sub.state = "refused"
             elif kind in ("ENDED", "REFUSED") and int(f["topic"], 16) == HEALTH_ID:
                 node = int(f["from"])
                 sub = self.subscriptions.setdefault(node, Subscription(node))
-                sub.state = "ended"
-                sub.retry_at = now + (self.interval if kind == "ENDED" else 6 * self.interval)
-                if kind == "REFUSED":
-                    self.network.event(f"{self.network.name(node)} refused to send health reports: only an admin node may ask for them")
+                if sub.state != "refused":
+                    sub.state = "ended"
+                    sub.retry_at = now + (self.interval if kind == "ENDED" else 6 * self.interval)
             elif kind == "PONG":
                 node = int(f["from"])
                 if f.get("result") == "ok":
@@ -251,6 +261,7 @@ class Controller:
         self._attach_next = now
         self._pending.clear()
         self._ping = None
+        self.not_admin = False
         for sub in self.subscriptions.values():
             sub.state = "new"
         if self._sending is not None:
@@ -267,7 +278,9 @@ class Controller:
             self.network.set_names(self.names)
             for other in self.names:
                 if other != self.node_id:
-                    self.subscriptions.setdefault(other, Subscription(other))
+                    sub = self.subscriptions.setdefault(other, Subscription(other))
+                    if self.not_admin:
+                        sub.state = "refused"
                     self.network.node(other)
         elif kind == "subscribe" and not ok:
             sub = self.subscriptions.get(node)

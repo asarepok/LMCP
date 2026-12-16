@@ -27,6 +27,9 @@ struct ReceiveOutcome {
     bool pongReceived;
     bool staticRouteInstalled;
     bool staticRouteInstallFailed;
+    // An AUTHA from the peer this node is authenticating with was ignored
+    // because this node has the higher ID. See §4.2.
+    bool authenticationIgnored;
 };
 
 enum class SendError : std::uint8_t {
@@ -105,6 +108,9 @@ public:
     bool beginAuthentication(std::uint16_t peerId, std::uint32_t now, OutgoingPacket& output);
     bool retryAuthenticationFinish(OutgoingPacket& output) const;
     void cancelAuthentication();
+    // Whether this node is answering an AUTHA from peerId and still waits for
+    // its AUTHO. See setResponderWait().
+    bool respondingTo(std::uint16_t peerId, std::uint32_t now) const;
     // How long this node, having answered an AUTHA, waits for the AUTHO before
     // it gives up and can authenticate again. A new AUTHA from the same node
     // also ends the wait. See §4.2.
@@ -142,7 +148,9 @@ public:
     // Call after the radio accepts the packet for transmission. See §5.3.2.
     bool rememberSent(const OutgoingPacket& packet);
     bool retryPending(OutgoingPacket& output) const;
-    RouteFailure failPending();
+    // Discards the packet waiting for a hop acknowledgement. Its route is
+    // removed unless keepRoute is set, after a likely collision. See §6.4.
+    RouteFailure failPending(bool keepRoute = false);
 
 private:
     // Accept a MODI record. A newer record for another node ends the session
@@ -188,6 +196,7 @@ private:
     std::size_t ignoredCount_;
 
     void endStaleResponse(std::uint16_t newPeerId, std::uint32_t now);
+    void endSessionsWith(std::uint16_t nodeId);
     bool makeProtected(MessageType type, std::uint16_t destinationId,
                        const std::uint8_t* body, std::size_t bodySize,
                        std::uint32_t now, OutgoingPacket& output);

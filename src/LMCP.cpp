@@ -212,6 +212,12 @@ void Node::endStaleResponse(std::uint16_t newPeerId, std::uint32_t now) {
         authentication_->cancel();
 }
 
+bool Node::respondingTo(std::uint16_t peerId, std::uint32_t now) const {
+    std::uint16_t peer = 0;
+    return authentication_ != nullptr && authentication_->respondingTo(peer) && peer == peerId &&
+           static_cast<std::int32_t>(now - (respondedAt_ + responderWait_)) < 0;
+}
+
 void Node::cancelAuthentication() {
     if (authentication_ != nullptr) authentication_->cancel();
     authoSize_ = 0;
@@ -302,17 +308,28 @@ bool Node::acceptIdentityUpdate(const IdentityRecord& record) {
     const std::uint16_t before = known != nullptr ? known->recordVersion : 0;
     if (identities_->accept(record, rootPublicKey_, networkId_, record.nodeId) != IdentityResult::Accepted)
         return false;
-    // Sessions authenticated with a replaced record end on both sides, so a
-    // revoked node is stopped at once and peers authenticate again. See §4.1.2.
     if (record.nodeId == nodeId_) {
         if (ownIdentity_ != nullptr && record.recordVersion > ownIdentity_->recordVersion) {
             applyOwnIdentity(record);
-            for (std::size_t i = 0; i < sessionCount_; ++i) sessions_[i].clear();
+            endSessionsWith(record.nodeId);
         }
     } else if (record.recordVersion > before) {
-        if (Session* session = sessionWith(record.nodeId)) session->clear();
+        endSessionsWith(record.nodeId);
     }
     return true;
+}
+
+// Sessions authenticated with a replaced record end on both sides, so a
+// revoked node is stopped at once and peers authenticate again. A handshake
+// still in progress used the old record too, so it ends as well. See §4.1.2.
+void Node::endSessionsWith(std::uint16_t nodeId) {
+    if (nodeId == nodeId_) {
+        for (std::size_t i = 0; i < sessionCount_; ++i) sessions_[i].clear();
+        cancelAuthentication();
+        return;
+    }
+    if (Session* session = sessionWith(nodeId)) session->clear();
+    if (authentication_ != nullptr && authentication_->pendingPeer() == nodeId) cancelAuthentication();
 }
 
 bool Node::applyStaticRoute(const Src& route, bool& installed) {
@@ -468,10 +485,15 @@ ReceiveOutcome Node::receive(const std::uint8_t* packet, std::size_t packetSize,
         checkReceivedPacket(packet, packetSize, networkId_, nodeId_, header) == ReceiveCheckResult::Accepted &&
         static_cast<MessageType>(header.messageType) == MessageType::SRC) {
         Src route{};
+        const KnownIdentity* known = identities_->find(header.sourceId);
+        const std::uint16_t before = known != nullptr ? known->recordVersion : 0;
         if (!verifySrcPacket(packet, packetSize, networkId_, rootPublicKey_, *identities_, route)) {
             outcome.check = ProcessResult::SecurityFailed;
             return outcome;
         }
+        // The route may carry a newer record for its administrator. See §4.1.2.
+        if (route.administrator.nodeId != nodeId_ && route.administrator.recordVersion > before)
+            endSessionsWith(route.administrator.nodeId);
         if (duplicates_.contains(header, now)) {
             outcome.check = ProcessResult::Repeated;
             return outcome;
@@ -550,11 +572,15 @@ ReceiveOutcome Node::receive(const std::uint8_t* packet, std::size_t packetSize,
                 AuthRep reply{};
                 std::uint8_t body[AUTHREP_BODY_SIZE]{};
                 endStaleResponse(header.sourceId, now);
+                // The higher ID keeps its own attempt when both start. See §4.2.
+                const bool keepsOwn = authentication_->pendingPeer() == header.sourceId &&
+                                      nodeId_ > header.sourceId && authoSize_ == 0;
                 if (!readAuthA(packet + HEADER_SIZE, packetSize - HEADER_SIZE, request) ||
                     !authentication_->respond(header.sourceId, request, reply) ||
                     !writeAuthRep(reply, body, sizeof(body)) ||
                     !makePlain(MessageType::AUTHREP, header.sourceId, body, sizeof(body), now, output[0])) {
                     outcome.check = ProcessResult::SecurityFailed;
+                    outcome.authenticationIgnored = keepsOwn;
                     return outcome;
                 }
                 respondedAt_ = now;
@@ -809,10 +835,10 @@ bool Node::retryPending(OutgoingPacket& output) const {
     return pending_.copy(output.bytes, sizeof(output.bytes), output.size);
 }
 
-RouteFailure Node::failPending() {
+RouteFailure Node::failPending(bool keepRoute) {
     if (!hasPending_) return RouteFailure::None;
-    const RouteFailure failure = routes_.failSelected(pendingHeader_.destinationId,
-                                                       pendingHeader_.nextHopId);
+    const RouteFailure failure = keepRoute ? RouteFailure::None
+        : routes_.failSelected(pendingHeader_.destinationId, pendingHeader_.nextHopId);
     pending_.clear();
     hasPending_ = false;
     return failure;

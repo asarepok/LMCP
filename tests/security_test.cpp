@@ -340,6 +340,31 @@ void test_replaced_session_receives_only_during_grace() {
     TEST_ASSERT_TRUE(openWith(bob, third, thirdSize, counter) == LMCP::ProtectedPacketResult::Invalid);
 }
 
+// Old keys without their received-counter history would accept a packet
+// again, so a session whose history cannot move keeps no old keys.
+void test_replaced_session_is_not_kept_without_its_history() {
+    std::uint8_t aliceWindow[4]{}, bobWindow[4]{}, bobPrevious[2]{};
+    LMCP::Session alice(aliceWindow, sizeof(aliceWindow));
+    LMCP::Session bob(bobWindow, sizeof(bobWindow), bobPrevious, sizeof(bobPrevious));
+    LMCP::SessionKeys aliceKeys, bobKeys;
+    deriveSessionPair(1, aliceKeys, bobKeys);
+    TEST_ASSERT_TRUE(alice.activate(aliceKeys, true));
+    TEST_ASSERT_TRUE(bob.activate(bobKeys, false));
+    const std::uint8_t payload[] = {0x42};
+    std::uint8_t first[64]{};
+    std::size_t firstSize = 0;
+    std::uint32_t counter = 0;
+    TEST_ASSERT_TRUE(alice.encrypt(payload, sizeof(payload), first, sizeof(first), firstSize));
+    TEST_ASSERT_TRUE(openWith(bob, first, firstSize, counter) == LMCP::ProtectedPacketResult::Accepted);
+
+    deriveSessionPair(2, aliceKeys, bobKeys);
+    TEST_ASSERT_TRUE(bob.activate(bobKeys, false));
+    TEST_ASSERT_TRUE(bob.isActive());
+    TEST_ASSERT_FALSE(bob.hasPrevious());
+    TEST_ASSERT_FALSE(bob.keepPreviousUntil(1000));
+    TEST_ASSERT_TRUE(openWith(bob, first, firstSize, counter) != LMCP::ProtectedPacketResult::Accepted);
+}
+
 void test_replaced_session_is_deleted_with_the_session() {
     std::uint8_t window[4]{}, previous[4]{}, peerWindow[4]{};
     LMCP::Session bob(window, sizeof(window), previous, sizeof(previous));
@@ -438,6 +463,7 @@ int main() {
     RUN_TEST(test_secure_random_interface);
     RUN_TEST(test_temporary_key_exchange);
     RUN_TEST(test_replaced_session_receives_only_during_grace);
+    RUN_TEST(test_replaced_session_is_not_kept_without_its_history);
     RUN_TEST(test_replaced_session_is_deleted_with_the_session);
     RUN_TEST(test_mbedtls_hkdf_available);
     RUN_TEST(test_mbedtls_ccm_available);

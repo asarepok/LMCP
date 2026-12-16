@@ -4,6 +4,7 @@
 #include "internal/monocypher/monocypher-ed25519.h"
 #include "unity.h"
 
+#include <algorithm>
 #include <cstring>
 #include <map>
 #include <string>
@@ -27,6 +28,9 @@ struct TestPlatform : LMCP::Platform {
     unsigned saves = 0;
     bool failSaves = false;
     std::string failKey;
+    // The radio refuses every packet of this message type; refusals are counted.
+    std::uint8_t refuseType = 0;
+    unsigned refused = 0;
 
     std::uint32_t now() override;
     bool randomBytes(std::uint8_t* buffer, std::size_t size) override {
@@ -59,6 +63,7 @@ struct InFlight {
     unsigned from;
     std::uint32_t arrives;
     std::vector<std::uint8_t> bytes;
+    std::uint32_t starts;
 };
 
 struct Recorded {
@@ -101,6 +106,14 @@ struct Air {
     // The next `dropCount` packets of message type `dropType` reach no one.
     std::uint8_t dropType = 0;
     unsigned dropCount = 0;
+    // The first packet of each listed message type reaches no one.
+    std::vector<std::uint8_t> dropOnce;
+    // The last packet each node transmitted, for tests that make a node hear it again.
+    std::vector<std::uint8_t> lastSent[3];
+    // Packets that overlap in time at a receiver are both lost there, and a
+    // board hears nothing while it transmits. Off unless a test turns it on.
+    bool collisions = false;
+    std::vector<InFlight> recent;
 
     Air() {
         std::uint8_t seed[32]{};
@@ -155,7 +168,19 @@ struct Air {
     void send(unsigned from, const std::uint8_t* packet, std::size_t size) {
         ++transmissions;
         flying.push_back({from, clock + platforms[from].timeOnAir(size),
-                          std::vector<std::uint8_t>(packet, packet + size)});
+                          std::vector<std::uint8_t>(packet, packet + size), clock});
+        if (collisions) recent.push_back(flying.back());
+    }
+
+    // Whether another transmission overlapped this packet at the receiver.
+    bool collided(const InFlight& packet, unsigned to) const {
+        for (const InFlight& other : recent) {
+            if (other.from == packet.from && other.starts == packet.starts) continue;
+            if (other.from != to && !inRange[other.from][to]) continue;
+            if (static_cast<std::int32_t>(other.starts - packet.arrives) < 0 &&
+                static_cast<std::int32_t>(packet.starts - other.arrives) < 0) return true;
+        }
+        return false;
     }
 
     bool busy(unsigned at) const {
@@ -168,6 +193,11 @@ struct Air {
 std::uint32_t TestPlatform::now() { return air->clock; }
 bool TestPlatform::transmit(const std::uint8_t* packet, std::size_t size) {
     if (air->switchedOff[index]) return true;
+    if (refuseType != 0 && size > 1 && packet[1] == refuseType) {
+        ++refused;
+        return false;
+    }
+    air->lastSent[index].assign(packet, packet + size);
     air->send(index, packet, size);
     return true;
 }
@@ -219,8 +249,16 @@ struct Mesh {
                     --air.dropCount;
                     continue;
                 }
+                if (packet.bytes.size() > 1) {
+                    auto drop = std::find(air.dropOnce.begin(), air.dropOnce.end(), packet.bytes[1]);
+                    if (drop != air.dropOnce.end()) {
+                        air.dropOnce.erase(drop);
+                        continue;
+                    }
+                }
                 for (unsigned to = 0; to < 3; ++to)
-                    if (air.inRange[packet.from][to] && !air.switchedOff[to])
+                    if (air.inRange[packet.from][to] && !air.switchedOff[to] &&
+                        !(air.collisions && air.collided(packet, to)))
                         stacks[to]->receive(packet.bytes.data(), packet.bytes.size(),
                                             air.rssi[packet.from][to], air.snr[packet.from][to]);
             }
@@ -347,6 +385,110 @@ bool publishAltitude(void* context, std::uint16_t, std::uint8_t* update, std::si
     return true;
 }
 
+// The drone and ground cannot hear each other, so neither can tell the other
+// is transmitting. Their messages collide at the relay; random hop waits keep
+// the retries from colliding again every time.
+void test_simultaneous_messages_through_the_relay_get_through() {
+    Mesh mesh;
+    mesh.begin();
+    const std::uint8_t first[] = {0x01};
+    TEST_ASSERT_TRUE(mesh.drone.send(3, first, sizeof(first)));
+    mesh.run(20000);
+    TEST_ASSERT_TRUE(mesh.drone.isConnected(3));
+    mesh.air.collisions = true;
+    for (unsigned round = 0; round < 5; ++round) {
+        const std::uint8_t up[] = {0x20, static_cast<std::uint8_t>(round)};
+        const std::uint8_t down[] = {0x30, static_cast<std::uint8_t>(round)};
+        TEST_ASSERT_TRUE(mesh.drone.send(3, up, sizeof(up)));
+        TEST_ASSERT_TRUE(mesh.ground.send(1, down, sizeof(down)));
+        mesh.run(10000);
+        const Recorded* atGround = mesh.last(2, LMCP::StackEventType::Data);
+        const Recorded* atDrone = mesh.last(0, LMCP::StackEventType::Data);
+        TEST_ASSERT_NOT_NULL(atGround);
+        TEST_ASSERT_NOT_NULL(atDrone);
+        TEST_ASSERT_EQUAL_HEX8(round, atGround->data[1]);
+        TEST_ASSERT_EQUAL_HEX8(round, atDrone->data[1]);
+    }
+    TEST_ASSERT_EQUAL_UINT(0, mesh.count(0, LMCP::StackEventType::SendFailed));
+    TEST_ASSERT_EQUAL_UINT(0, mesh.count(2, LMCP::StackEventType::SendFailed));
+}
+
+// Both ends start authenticating at once and the ground station's AUTHA is
+// lost. The ground station has the higher ID, so it ignores the drone's
+// AUTHA, and the drone never hears it should give way. Both must not time out
+// together and start over in step, again and again. See §4.2.
+void test_lost_authentication_start_when_both_start_at_once() {
+    Mesh mesh;
+    mesh.begin();
+    mesh.air.dropType = static_cast<std::uint8_t>(LMCP::MessageType::AUTHA);
+    mesh.air.dropCount = 1;
+    const std::uint8_t up[] = {0x21};
+    const std::uint8_t down[] = {0x31};
+    TEST_ASSERT_TRUE(mesh.drone.send(3, up, sizeof(up)));
+    TEST_ASSERT_TRUE(mesh.ground.send(1, down, sizeof(down)));
+    mesh.run(30000);
+    TEST_ASSERT_EQUAL_UINT(0, mesh.air.dropCount);
+    TEST_ASSERT_EQUAL_UINT(0, mesh.count(0, LMCP::StackEventType::SendFailed));
+    TEST_ASSERT_EQUAL_UINT(0, mesh.count(2, LMCP::StackEventType::SendFailed));
+    const Recorded* atGround = mesh.last(2, LMCP::StackEventType::Data);
+    const Recorded* atDrone = mesh.last(0, LMCP::StackEventType::Data);
+    TEST_ASSERT_NOT_NULL(atGround);
+    TEST_ASSERT_NOT_NULL(atDrone);
+    TEST_ASSERT_EQUAL_HEX8(0x21, atGround->data[0]);
+    TEST_ASSERT_EQUAL_HEX8(0x31, atDrone->data[0]);
+    TEST_ASSERT_EQUAL_UINT(1, mesh.drone.monitor()->counters().routeDiscoveries);
+}
+
+// As above, and the first AUTHO is lost too. The drone has given way and
+// answered the ground station's attempt: it must keep waiting for the
+// repeated AUTHO, not drop the answer when its own attempt's time runs out.
+void test_node_that_gives_way_finishes_the_other_handshake() {
+    Mesh mesh;
+    mesh.begin();
+    mesh.air.dropOnce = {static_cast<std::uint8_t>(LMCP::MessageType::AUTHA),
+                         static_cast<std::uint8_t>(LMCP::MessageType::AUTHO)};
+    const std::uint8_t up[] = {0x21};
+    const std::uint8_t down[] = {0x31};
+    TEST_ASSERT_TRUE(mesh.drone.send(3, up, sizeof(up)));
+    TEST_ASSERT_TRUE(mesh.ground.send(1, down, sizeof(down)));
+    mesh.run(30000);
+    TEST_ASSERT_EQUAL_UINT(0, mesh.air.dropOnce.size());
+    TEST_ASSERT_EQUAL_UINT(0, mesh.count(0, LMCP::StackEventType::SendFailed));
+    TEST_ASSERT_EQUAL_UINT(0, mesh.count(2, LMCP::StackEventType::SendFailed));
+    const Recorded* atGround = mesh.last(2, LMCP::StackEventType::Data);
+    const Recorded* atDrone = mesh.last(0, LMCP::StackEventType::Data);
+    TEST_ASSERT_NOT_NULL(atGround);
+    TEST_ASSERT_NOT_NULL(atDrone);
+    TEST_ASSERT_EQUAL_HEX8(0x21, atGround->data[0]);
+    TEST_ASSERT_EQUAL_HEX8(0x31, atDrone->data[0]);
+    TEST_ASSERT_EQUAL_UINT(1, mesh.drone.monitor()->counters().routeDiscoveries);
+}
+
+std::size_t updatesAt(const Mesh& mesh, unsigned node) {
+    std::size_t updates = 0;
+    for (const Recorded& event : mesh.events[node])
+        updates += event.type == LMCP::StackEventType::Message &&
+                   event.messageType == LMCP::MessageEventType::Update;
+    return updates;
+}
+
+// The publisher loses its route to the subscriber, for example because a hop
+// failed. It finds the route again when the next update is due, instead of
+// skipping updates until the subscriber renews half a lease later.
+void test_publisher_that_loses_its_route_reconnects() {
+    Mesh mesh;
+    mesh.begin();
+    std::uint8_t altitude = 40;
+    TEST_ASSERT_TRUE(mesh.drone.offer("telemetry", nullptr, publishAltitude, &altitude));
+    TEST_ASSERT_TRUE(mesh.ground.subscribe(1, "telemetry", 2000, 300000));
+    mesh.run(20000);
+    const std::size_t before = updatesAt(mesh, 2);
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT(5, before);
+    TEST_ASSERT_TRUE(mesh.drone.node()->routes().remove(3, LMCP::RouteType::Dynamic));
+    mesh.run(20000);
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT(before + 6, updatesAt(mesh, 2));
+}
+
 void test_request_and_subscription_by_name() {
     Mesh mesh;
     mesh.begin();
@@ -393,6 +535,25 @@ void test_bench_mode_still_routes_through_relay() {
     TEST_ASSERT_NOT_NULL(route);
     TEST_ASSERT_EQUAL_UINT16(2, route->nextHopId);
     TEST_ASSERT_EQUAL_UINT8(2, route->hopCount);
+}
+
+// A packet the radio keeps refusing is dropped after a few tries, so the
+// packets behind it are not held up for ever.
+void test_packet_the_radio_refuses_does_not_block_the_queue() {
+    Mesh mesh;
+    mesh.begin();
+    mesh.air.platforms[0].refuseType = static_cast<std::uint8_t>(LMCP::MessageType::RREQ);
+    const std::uint8_t reading[] = {0xa1};
+    TEST_ASSERT_TRUE(mesh.drone.send(3, reading, sizeof(reading)));
+    mesh.run(1000);
+    const unsigned refused = mesh.air.platforms[0].refused;
+    TEST_ASSERT_TRUE(refused > 0);
+    TEST_ASSERT_TRUE(refused <= 5);
+    // The radio works again: the next message gets through.
+    mesh.air.platforms[0].refuseType = 0;
+    TEST_ASSERT_TRUE(mesh.drone.ping(2));
+    mesh.run(10000);
+    TEST_ASSERT_TRUE(mesh.drone.isConnected(2));
 }
 
 void test_lost_authentication_reply_does_not_block_the_responder() {
@@ -462,6 +623,55 @@ void test_relay_lost_after_connecting_reports_failure() {
     TEST_ASSERT_NOT_NULL(failed);
     TEST_ASSERT_EQUAL_UINT16(3, failed->peer);
     // The failed dynamic route is removed. See §6.4.
+    TEST_ASSERT_NULL(mesh.drone.node()->routes().select(3));
+}
+
+// Every attempt of the drone's DATA is lost, but the drone hears the relay
+// meanwhile: a collision, so the route stays. A second failure in a row
+// removes it. See §6.4.
+void loseDataWhileRelayIsHeard(Mesh& mesh, std::uint8_t value) {
+    mesh.air.dropType = static_cast<std::uint8_t>(LMCP::MessageType::DATA);
+    mesh.air.dropCount = 3;
+    const std::size_t failures = mesh.count(0, LMCP::StackEventType::SendFailed);
+    const std::uint8_t reading[] = {value};
+    TEST_ASSERT_TRUE(mesh.drone.send(3, reading, sizeof(reading)));
+    mesh.run(100);
+    const std::vector<std::uint8_t> relayPacket = mesh.air.lastSent[1];
+    TEST_ASSERT_FALSE(relayPacket.empty());
+    mesh.drone.receive(relayPacket.data(), relayPacket.size(), -80, 36);
+    mesh.run(10000);
+    TEST_ASSERT_EQUAL_UINT(0, mesh.air.dropCount);
+    TEST_ASSERT_EQUAL_UINT(failures + 1, mesh.count(0, LMCP::StackEventType::SendFailed));
+}
+
+void test_hop_lost_to_a_collision_keeps_the_route() {
+    Mesh mesh;
+    mesh.begin();
+    const std::uint8_t first[] = {1};
+    TEST_ASSERT_TRUE(mesh.drone.send(3, first, sizeof(first)));
+    mesh.run(20000);
+    TEST_ASSERT_EQUAL_UINT(1, mesh.count(2, LMCP::StackEventType::Data));
+    loseDataWhileRelayIsHeard(mesh, 2);
+    TEST_ASSERT_NOT_NULL(mesh.drone.node()->routes().select(3));
+    // The kept route still works, and its success resets the count.
+    const std::uint8_t third[] = {3};
+    TEST_ASSERT_TRUE(mesh.drone.send(3, third, sizeof(third)));
+    mesh.run(5000);
+    TEST_ASSERT_EQUAL_UINT(2, mesh.count(2, LMCP::StackEventType::Data));
+    TEST_ASSERT_EQUAL_HEX8(3, mesh.last(2, LMCP::StackEventType::Data)->data[0]);
+    loseDataWhileRelayIsHeard(mesh, 4);
+    TEST_ASSERT_NOT_NULL(mesh.drone.node()->routes().select(3));
+}
+
+void test_second_hop_failure_in_a_row_removes_the_route() {
+    Mesh mesh;
+    mesh.begin();
+    const std::uint8_t first[] = {1};
+    TEST_ASSERT_TRUE(mesh.drone.send(3, first, sizeof(first)));
+    mesh.run(20000);
+    loseDataWhileRelayIsHeard(mesh, 2);
+    TEST_ASSERT_NOT_NULL(mesh.drone.node()->routes().select(3));
+    loseDataWhileRelayIsHeard(mesh, 3);
     TEST_ASSERT_NULL(mesh.drone.node()->routes().select(3));
 }
 
@@ -894,12 +1104,37 @@ void test_confirmed_send_reports_delivery() {
     TEST_ASSERT_TRUE(delivery->result == LMCP::CheckResult::Ok);
     TEST_ASSERT_EQUAL_UINT(1, mesh.count(2, LMCP::StackEventType::Data));
 
-    // The relay still confirms its hop, but the ground station is gone: unknown.
+    // The relay still confirms its hop, but the ground station is gone. By
+    // the repeat the relay has dropped its route, so the drone learns that.
     mesh.air.switchedOff[2] = true;
     TEST_ASSERT_TRUE(mesh.drone.sendConfirmed(3, reading, sizeof(reading)));
     mesh.run(30000);
     TEST_ASSERT_EQUAL_UINT(2, mesh.count(0, LMCP::StackEventType::Delivery));
-    TEST_ASSERT_TRUE(mesh.last(0, LMCP::StackEventType::Delivery)->result == LMCP::CheckResult::NoAnswer);
+    const Recorded* lost = mesh.last(0, LMCP::StackEventType::Delivery);
+    TEST_ASSERT_TRUE(lost->result == LMCP::CheckResult::Failed);
+    TEST_ASSERT_TRUE(lost->error == LMCP::SendError::NoRoute);
+}
+
+// The data arrives but its ACK is lost. The sender sends the same packet
+// again, the ground station answers the repeat with another ACK, and the
+// application gets the data once. See §4.3.3 and §7.1.
+void test_confirmed_send_with_a_lost_ack_is_sent_again() {
+    Mesh mesh;
+    mesh.begin();
+    const std::uint8_t first[] = {4};
+    TEST_ASSERT_TRUE(mesh.drone.sendConfirmed(3, first, sizeof(first)));
+    mesh.run(20000);
+    TEST_ASSERT_EQUAL_UINT(1, mesh.count(2, LMCP::StackEventType::Data));
+    mesh.air.dropType = static_cast<std::uint8_t>(LMCP::MessageType::ACK);
+    mesh.air.dropCount = 1;
+    const std::uint8_t reading[] = {5};
+    TEST_ASSERT_TRUE(mesh.drone.sendConfirmed(3, reading, sizeof(reading)));
+    mesh.run(20000);
+    TEST_ASSERT_EQUAL_UINT(0, mesh.air.dropCount);
+    TEST_ASSERT_EQUAL_UINT(2, mesh.count(0, LMCP::StackEventType::Delivery));
+    TEST_ASSERT_TRUE(mesh.last(0, LMCP::StackEventType::Delivery)->result == LMCP::CheckResult::Ok);
+    TEST_ASSERT_EQUAL_UINT(2, mesh.count(2, LMCP::StackEventType::Data));
+    TEST_ASSERT_EQUAL_HEX8(5, mesh.last(2, LMCP::StackEventType::Data)->data[0]);
 }
 
 void test_confirmed_send_and_ping_to_unreachable_peer_fail() {
@@ -1042,14 +1277,19 @@ void test_unanswered_request_reconnects() {
     mesh.run(15000);
     TEST_ASSERT_NOT_NULL(mesh.lastMessage(2, LMCP::MessageEventType::Response));
 
-    // The drone loses its session, as after a restart. The next request goes
-    // over the ground station's old session and gets no answer, so the ground
-    // station authenticates again; the request after that is answered.
+    // The drone loses its session, as after a restart. Requests over the
+    // ground station's old session get no answer. One miss could be a lost
+    // packet, so the ground station keeps the session; after the second miss
+    // in a row it authenticates again, and the next request is answered.
     mesh.drone.node()->sessionWith(3)->clear();
     const std::size_t answers = mesh.events[2].size();
+    const std::uint32_t discoveries = mesh.ground.monitor()->counters().routeDiscoveries;
     TEST_ASSERT_TRUE(mesh.ground.request(1, "battery", nullptr, 0));
     mesh.run(30000);
     TEST_ASSERT_NOT_NULL(mesh.lastMessage(2, LMCP::MessageEventType::RequestTimedOut));
+    TEST_ASSERT_EQUAL_UINT32(discoveries, mesh.ground.monitor()->counters().routeDiscoveries);
+    TEST_ASSERT_TRUE(mesh.ground.request(1, "battery", nullptr, 0));
+    mesh.run(30000);
     TEST_ASSERT_TRUE(mesh.ground.request(1, "battery", nullptr, 0));
     mesh.run(15000);
     bool answered = false;
@@ -1084,10 +1324,17 @@ int main() {
     RUN_TEST(test_send_finds_route_and_authenticates_through_relay);
     RUN_TEST(test_request_and_subscription_by_name);
     RUN_TEST(test_bench_mode_still_routes_through_relay);
+    RUN_TEST(test_simultaneous_messages_through_the_relay_get_through);
+    RUN_TEST(test_lost_authentication_start_when_both_start_at_once);
+    RUN_TEST(test_node_that_gives_way_finishes_the_other_handshake);
+    RUN_TEST(test_publisher_that_loses_its_route_reconnects);
+    RUN_TEST(test_packet_the_radio_refuses_does_not_block_the_queue);
     RUN_TEST(test_lost_authentication_reply_does_not_block_the_responder);
     RUN_TEST(test_unanswered_response_does_not_block_other_peers);
     RUN_TEST(test_unreachable_peer_reports_failure);
     RUN_TEST(test_relay_lost_after_connecting_reports_failure);
+    RUN_TEST(test_hop_lost_to_a_collision_keeps_the_route);
+    RUN_TEST(test_second_hop_failure_in_a_row_removes_the_route);
     RUN_TEST(test_restart_keeps_sequence_and_known_identities);
     RUN_TEST(test_saved_packet_position_lets_a_restarted_node_send_at_once);
     RUN_TEST(test_without_saved_position_node_waits_after_restart);
@@ -1098,6 +1345,7 @@ int main() {
     RUN_TEST(test_broadcast_identity_reaches_the_node_through_a_relay);
     RUN_TEST(test_identity_update_ends_sessions_on_both_sides);
     RUN_TEST(test_confirmed_send_reports_delivery);
+    RUN_TEST(test_confirmed_send_with_a_lost_ack_is_sent_again);
     RUN_TEST(test_confirmed_send_and_ping_to_unreachable_peer_fail);
     RUN_TEST(test_ping_reports_round_trip);
     RUN_TEST(test_sessions_in_use_are_renewed_before_they_expire);
